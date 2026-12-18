@@ -2,8 +2,14 @@
   "name": "hospital-management-system",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=20.19.0" },
-  "workspaces": ["apps/server", "apps/web", "apps/desktop"],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "workspaces": [
+    "apps/server",
+    "apps/web",
+    "apps/desktop"
+  ],
   "scripts": {
     "dev": "concurrently -k \"npm run dev --workspace=@hospital/server\" \"npm run dev --workspace=@hospital/web\"",
     "dev:desktop": "npm run dev:desktop --workspace=@hospital/desktop",
@@ -12,11 +18,14 @@
     "migrate": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/migrate.ts",
     "seed:demo-drugs": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/seed-demo-drugs.ts",
     "import:mongo-patients": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-patients.ts",
+    "import:mongo-antenatal": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-antenatal.ts",
     "import:mongo-staff": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-staff.ts",
     "import:ofm-catalogs": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-ofm-catalogs.ts",
     "import:ofm-utils": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-ofm-utils.ts",
     "bootstrap:admin": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/bootstrap-admin.ts",
-    "reset:superadmin": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/reset-superadmin.ts"
+    "reset:superadmin": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/reset-superadmin.ts",
+    "import:mongo-patient-medications": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-patient-medications.ts",
+    "import:mongo-patient-urine": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-patient-urine.ts"
   },
   "devDependencies": {
     "@inquirer/prompts": "^7.2.0",

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { router } from './routes.js';
+import { ensureSuperAdminProfile } from './super-admin-bootstrap.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -35,6 +36,27 @@ app.use((error: unknown, _req: express.Request, res: express.Response, _next: ex
   return res.status(500).json({ error: 'Internal server error' });
 });
 
-app.listen(config.port, config.host, () => {
-  console.log(`Hospital server listening at http://${config.host}:${config.port}`);
+async function startServer() {
+  const admin = await ensureSuperAdminProfile();
+  if (admin.created) {
+    console.log(`Initial Super Admin profile created for ${admin.fullName}.`);
+    if (admin.generatedPasskey) {
+      console.log('Save this one-time Super Admin passkey; it is shown only during this startup:');
+      console.log(admin.generatedPasskey);
+    } else {
+      console.log('Super Admin passkey was read from SUPER_ADMIN_PASSKEY.');
+    }
+  } else {
+    console.log(`Super Admin profile already exists (${admin.fullName}); startup bootstrap skipped.`);
+  }
+
+  app.listen(config.port, config.host, () => {
+    console.log(`Hospital server listening at http://${config.host}:${config.port}`);
+  });
+}
+
+startServer().catch(async (error: unknown) => {
+  console.error('Server startup stopped because the Super Admin bootstrap check failed.', error);
+  await pool.end();
+  process.exitCode = 1;
 });
