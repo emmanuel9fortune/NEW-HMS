@@ -125,7 +125,16 @@ const drugSaleSchema = batchMovementSchema.extend({
 });
 const financeEntrySchema = z.object({ entryType:z.enum(['utility_bill','service_fee']),category:z.string().trim().min(2).max(80),description:z.string().trim().max(300).default(''),amount:z.coerce.number().nonnegative().max(1_000_000_000_000),status:z.enum(['recorded','paid','waived']).default('recorded'),referenceNumber:z.string().trim().max(100).default(''),periodStart:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),periodEnd:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')) });
 const patientSchema=z.object({fullName:z.string().trim().min(1).max(180),patientNumber:z.string().trim().min(2).max(32).optional(),dateOfBirth:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),age:z.preprocess(v=>v===''||v===null||v===undefined?undefined:v,z.coerce.number().min(0).max(130).optional()),ageType:z.enum(['days','weeks','months','years']).optional().or(z.literal('')),sex:z.enum(['Male','Female','']).default(''),phone:z.string().trim().max(40).default(''),address:z.string().trim().max(1000).default(''),religion:z.string().trim().max(80).default(''),nextOfKin:z.string().trim().max(180).default(''),nextOfKinPhone:z.string().trim().max(40).default('')});
+const patientEditSchema=patientSchema.extend({patientNumber:z.string().trim().min(2).max(32),patientStatus:z.enum(['inpatient','emergency','outpatient']),familyMemberCount:z.coerce.number().int().min(0).max(100),discountAmountNgn:z.coerce.number().nonnegative().max(1_000_000_000),consultationBillServiceId:z.string().uuid().optional().or(z.literal('')),procedureFeeNgn:z.coerce.number().nonnegative().max(1_000_000_000),mongoData:z.record(z.unknown()).optional()});
+const patientBillingSchema=z.object({discountAmountNgn:z.coerce.number().nonnegative().max(1_000_000_000).optional(),procedureFeeNgn:z.coerce.number().nonnegative().max(1_000_000_000).optional()}).refine(b=>b.discountAmountNgn!==undefined||b.procedureFeeNgn!==undefined);
+const patientChartEntrySchema=z.object({section:z.enum(['vitals','lab_results','prescription','medication_chart','urine_chart','utilities_consumables']),title:z.string().trim().min(1).max(180),details:z.string().trim().max(5000).default('')});
+const patientClinicalNoteSchema=z.object({diagnosis:z.string().trim().max(500).default(''),note:z.string().trim().min(1).max(20000)});
+const patientClinicalNoteDraftSchema=z.object({diagnosis:z.string().trim().max(500).default(''),note:z.string().max(20000).default('')});
+const nullableVitalNumber=z.preprocess(value=>value===''||value===null||value===undefined?null:value,z.coerce.number().min(-999_999_999).max(999_999_999).nullable());
+const patientVitalEditSchema=z.object({date:z.string().trim().max(200).default(''),bloodPressure:z.string().trim().max(120).default(''),pulse:nullableVitalNumber,temperature:nullableVitalNumber,height:nullableVitalNumber,weight:nullableVitalNumber,bmi:nullableVitalNumber,spo:nullableVitalNumber,oxygen:nullableVitalNumber,respiratory:nullableVitalNumber,rbs:nullableVitalNumber});
+const patientDiagnosisSchema=z.object({name:z.string().trim().min(1).max(180),type:z.enum(['HISTORY','TEST'])});
 const familyPatientSchema=patientSchema.extend({familyMemberCount:z.coerce.number().int().min(1).max(100)});
+const familyMemberSchema=patientSchema;
 const patientCardBillingSchema=z.object({morningStart:z.string().regex(/^\d{2}:\d{2}$/),eveningStart:z.string().regex(/^\d{2}:\d{2}$/),morningAmountNgn:z.coerce.number().nonnegative().max(1_000_000_000),eveningAmountNgn:z.coerce.number().nonnegative().max(1_000_000_000),familyMorningAmountNgn:z.preprocess(v=>v===''||v===null||v===undefined?null:Number(v),z.number().nonnegative().max(1_000_000_000).nullable()),familyEveningAmountNgn:z.preprocess(v=>v===''||v===null||v===undefined?null:Number(v),z.number().nonnegative().max(1_000_000_000).nullable())});
 const diagnosisSchema=z.object({name:z.string().trim().min(2).max(180),description:z.string().trim().max(500).default('')});
 const clinicalCatalogSchema=z.object({itemType:z.enum(['service','test','scan']),name:z.string().trim().min(2).max(180),description:z.string().trim().max(500).default(''),priceNgn:z.coerce.number().nonnegative().max(1_000_000_000)});
@@ -140,7 +149,7 @@ const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../
 let mongoMigrationActive=false;
 type MigrationStepResult={name:string;status:'completed'|'failed';exitCode:number|null;output:string;error:string};
 function runImportScript(name:string):Promise<MigrationStepResult>{
- const scripts:Record<string,string>={'patients':'scripts/import-mongo-patients.ts','staff':'scripts/import-mongo-staff.ts','inventory':'scripts/import-ofm-utils.ts','catalogs':'scripts/import-ofm-catalogs.ts'};
+ const scripts:Record<string,string>={'patients':'scripts/import-mongo-patients.ts','staff':'scripts/import-mongo-staff.ts','inventory':'scripts/import-ofm-utils.ts','catalogs':'scripts/import-ofm-catalogs.ts','clinical-notes':'scripts/import-mongo-clinical-notes.ts','patient-vitals':'scripts/import-mongo-vitals.ts','patient-diagnoses':'scripts/import-mongo-patient-diagnoses.ts'};
  const script=scripts[name];if(!script)throw new Error('Unknown MongoDB import step');
  return new Promise((resolve)=>{
   const child=spawn(process.execPath,['--import','./scripts/tsx-windows-compat.mjs','--import','tsx',script],{cwd:projectRoot,env:process.env,stdio:['ignore','pipe','pipe']});
@@ -154,7 +163,7 @@ function runImportScript(name:string):Promise<MigrationStepResult>{
 async function performMongoMigration(runId:string,actorId:string){
  const steps:MigrationStepResult[]=[];
  try{
-  for(const name of ['patients','staff','inventory','catalogs'])steps.push(await runImportScript(name));
+  for(const name of ['patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses'])steps.push(await runImportScript(name));
   const failed=steps.filter(step=>step.status==='failed').length;
   const status=failed===0?'completed':failed===steps.length?'failed':'partial';
   await query('UPDATE data_migration_runs SET status=$2,details=$3::jsonb,finished_at=now(),error=$4 WHERE id=$1',[runId,status,JSON.stringify(steps),failed?`${failed} import step(s) failed`:null]);
@@ -316,7 +325,7 @@ router.post('/admin/data-migrations/mongo',authenticate,requirePermission('*'),a
  try{
   const result=await query(`INSERT INTO data_migration_runs(migration_key,status,started_by) VALUES('mongo_to_postgresql','running',$1) RETURNING id,status,started_at`,[req.actor!.id]);
   const run=result.rows[0] as {id:string;status:string;started_at:string};
-  await audit(req.actor!.id,'migration.mongo_started','data_migration_run',run.id,{steps:['patients','inventory','catalogs']});
+  await audit(req.actor!.id,'migration.mongo_started','data_migration_run',run.id,{steps:['patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses']});
   void performMongoMigration(run.id,req.actor!.id);
   return res.status(202).json(run);
  }catch(error){mongoMigrationActive=false;throw error}
@@ -371,6 +380,129 @@ router.get('/patients/:id',authenticate,requirePermission('patients:read'),async
  const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
  const result=await query('SELECT * FROM patients WHERE id=$1',[id.data]);
  if(!result.rows[0])return res.status(404).json({error:'Patient not found'});return res.json(result.rows[0]);
+});
+router.get('/patients/:id/family-members',authenticate,requirePermission('patients:read'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ const patientResult=await query('SELECT id,mongo_id,full_name,patient_number,patient_status,created_at,family_member_count,mongo_data FROM patients WHERE id=$1',[id.data]);
+ const patient=patientResult.rows[0];if(!patient)return res.status(404).json({error:'Patient not found'});
+ const mongoData=(patient.mongo_data??{}) as Record<string,unknown>;
+ const familyId=String(mongoData.familyid??'').trim();
+ const rootMongoId=familyId||(mongoData.family===true?String(patient.mongo_id??patient.id):'');
+ if(!rootMongoId)return res.json({familyName:patient.full_name,rootPatientId:patient.id,createdAt:patient.created_at,memberCount:patient.family_member_count??0,members:[]});
+ const rootResult=await query('SELECT id,mongo_id,full_name,patient_number,patient_status,created_at,family_member_count,mongo_data FROM patients WHERE mongo_id=$1 OR id::text=$1 ORDER BY CASE WHEN id=$2 THEN 0 ELSE 1 END LIMIT 1',[rootMongoId,id.data]);
+ const root=rootResult.rows[0]??patient;
+ const members=await query(`SELECT id,mongo_id,full_name,patient_number,patient_status,created_at FROM patients WHERE btrim(COALESCE(mongo_data->>'familyid',''))=$1 ORDER BY created_at,full_name`,[rootMongoId]);
+ const rootData=(root.mongo_data??{}) as Record<string,unknown>;
+ const sourceMemberCount=Number(rootData.members??root.family_member_count??members.rows.length)||members.rows.length;
+ return res.json({familyName:root.full_name,rootPatientId:root.id,createdAt:root.created_at,memberCount:sourceMemberCount,members:members.rows});
+});
+router.post('/patients/:id/family-members',authenticate,requirePermission('patients:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const b=validate(familyMemberSchema,req.body,res);if(!id.success)return res.status(400).json({error:'Invalid family card id'});if(!b)return;
+ const client=await pool.connect();try{
+  await client.query('BEGIN');
+  const selected=await client.query('SELECT id,mongo_id,full_name,mongo_data,family_member_count FROM patients WHERE id=$1 FOR UPDATE',[id.data]);
+  if(!selected.rows[0]){await client.query('ROLLBACK');return res.status(404).json({error:'Family card not found'})}
+  const selectedPatient=selected.rows[0];const selectedData=(selectedPatient.mongo_data??{}) as Record<string,unknown>;
+  const familyKey=String(selectedData.familyid??'').trim()||String(selectedPatient.mongo_id??selectedPatient.id);
+  const rootResult=await client.query('SELECT id,mongo_id,full_name,mongo_data,family_member_count FROM patients WHERE mongo_id=$1 OR id::text=$1 LIMIT 1 FOR UPDATE',[familyKey]);
+  const root=rootResult.rows[0];if(!root||!((root.mongo_data as Record<string,unknown>|null)?.family===true||Number(root.family_member_count)>0)){await client.query('ROLLBACK');return res.status(409).json({error:'This patient is not a family registration card'})}
+  const canonicalFamilyKey=String(root.mongo_id??root.id);
+  const members=await client.query(`SELECT count(*)::int AS count FROM patients WHERE btrim(COALESCE(mongo_data->>'familyid',''))=$1`,[canonicalFamilyKey]);
+  const rootData=(root.mongo_data??{}) as Record<string,unknown>;
+  const recordedCount=Math.max(Number(rootData.members??rootData.familyMemberCount??root.family_member_count)||0,members.rows[0]?.count??0);
+  const newCount=recordedCount+1;
+  const patient=await client.query(`INSERT INTO patients(patient_number,full_name,date_of_birth,age,age_type,sex,phone,address,religion,next_of_kin,next_of_kin_phone,mongo_data)
+   VALUES(COALESCE(NULLIF($1,''),'FAM-MEM-'||lpad(nextval('patient_number_seq')::text,6,'0')),$2,NULLIF($3,'')::date,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING *`,[b.patientNumber??'',b.fullName,b.dateOfBirth??'',b.age??null,b.ageType??'',b.sex,b.phone,b.address,b.religion,b.nextOfKin,b.nextOfKinPhone,JSON.stringify({family:true,familyid:canonicalFamilyKey,familyMember:true})]);
+  await client.query(`UPDATE patients SET family_member_count=$2,mongo_data=jsonb_set(jsonb_set(COALESCE(mongo_data,'{}'::jsonb),'{members}',to_jsonb($2::int),true),'{familyMemberCount}',to_jsonb($2::int),true) WHERE id=$1`,[root.id,newCount]);
+  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'patient.family_member_registered','patient',$2,$3)`,[req.actor!.id,patient.rows[0]!.id,JSON.stringify({familyId:root.id,familyName:root.full_name,patientNumber:patient.rows[0]!.patient_number})]);
+  await client.query('COMMIT');return res.status(201).json({patient:patient.rows[0],familyName:root.full_name,memberCount:newCount});
+ }catch(error){await client.query('ROLLBACK').catch(()=>undefined);throw error}finally{client.release()}
+});
+router.patch('/patients/:id',authenticate,requirePermission('patients:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ const b=validate(patientEditSchema,req.body,res);if(!b)return;
+ const result=await query(`UPDATE patients SET patient_number=$2,full_name=$3,date_of_birth=NULLIF($4,'')::date,age=$5,age_type=NULLIF($6,''),sex=$7,phone=$8,address=$9,religion=$10,next_of_kin=$11,next_of_kin_phone=$12,patient_status=$13,family_member_count=$14,mongo_data=COALESCE($15::jsonb,mongo_data),discount_amount_ngn=$16,consultation_bill_service_id=NULLIF($17,'')::uuid,procedure_fee_ngn=$18 WHERE id=$1 RETURNING *`,[id.data,b.patientNumber,b.fullName,b.dateOfBirth??'',b.age??null,b.ageType??'',b.sex,b.phone,b.address,b.religion,b.nextOfKin,b.nextOfKinPhone,b.patientStatus,b.familyMemberCount,b.mongoData?JSON.stringify(b.mongoData):null,b.discountAmountNgn,b.consultationBillServiceId??'',b.procedureFeeNgn]);
+ if(!result.rows[0])return res.status(404).json({error:'Patient not found'});
+ await audit(req.actor!.id,'patient.updated','patient',id.data,{fields:Object.keys(b)});return res.json(result.rows[0]);
+});
+router.patch('/patients/:id/billing',authenticate,requirePermission('patients:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ const b=validate(patientBillingSchema,req.body,res);if(!b)return;
+ const hasDiscount=b.discountAmountNgn!==undefined;const hasProcedureFee=b.procedureFeeNgn!==undefined;
+ const result=await query(`UPDATE patients SET discount_amount_ngn=CASE WHEN $2 THEN $3 ELSE discount_amount_ngn END,procedure_fee_ngn=CASE WHEN $4 THEN $5 ELSE procedure_fee_ngn END WHERE id=$1 RETURNING *`,[id.data,hasDiscount,b.discountAmountNgn??0,hasProcedureFee,b.procedureFeeNgn??0]);
+ if(!result.rows[0])return res.status(404).json({error:'Patient not found'});
+ await audit(req.actor!.id,'patient.billing_updated','patient',id.data,{discountAmountNgn:hasDiscount?b.discountAmountNgn:undefined,procedureFeeNgn:hasProcedureFee?b.procedureFeeNgn:undefined});return res.json(result.rows[0]);
+});
+router.get('/patients/:id/chart-entries',authenticate,requirePermission('patients:read'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ return res.json((await query(`SELECT e.*,s.full_name AS recorded_by_name FROM patient_chart_entries e LEFT JOIN staff s ON s.id=e.recorded_by WHERE e.patient_id=$1 ORDER BY e.created_at DESC`,[id.data])).rows);
+});
+router.post('/patients/:id/chart-entries',authenticate,requirePermission('patients:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const b=validate(patientChartEntrySchema,req.body,res);if(!id.success)return res.status(400).json({error:'Invalid patient id'});if(!b)return;
+ const result=await query(`INSERT INTO patient_chart_entries(patient_id,section,title,details,recorded_by) SELECT $1,$2,$3,$4,$5 WHERE EXISTS(SELECT 1 FROM patients WHERE id=$1) RETURNING *`,[id.data,b.section,b.title,b.details,req.actor!.id]);
+ if(!result.rows[0])return res.status(404).json({error:'Patient not found'});await audit(req.actor!.id,'patient.chart_entry_added','patient',id.data,{section:b.section,title:b.title});return res.status(201).json(result.rows[0]);
+});
+router.patch('/patients/:id/chart-entries/:entryId',authenticate,requirePermission('patients:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const entryId=idSchema.safeParse(req.params.entryId);const b=validate(patientChartEntrySchema,req.body,res);if(!id.success||!entryId.success)return res.status(400).json({error:'Invalid patient chart entry id'});if(!b)return;
+ const result=await query(`UPDATE patient_chart_entries SET section=$3,title=$4,details=$5,updated_at=now() WHERE id=$1 AND patient_id=$2 RETURNING *`,[entryId.data,id.data,b.section,b.title,b.details]);if(!result.rows[0])return res.status(404).json({error:'Patient chart entry not found'});await audit(req.actor!.id,'patient.chart_entry_updated','patient',id.data,{entryId:entryId.data,section:b.section});return res.json(result.rows[0]);
+});
+router.delete('/patients/:id/chart-entries/:entryId',authenticate,requirePermission('patients:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const entryId=idSchema.safeParse(req.params.entryId);if(!id.success||!entryId.success)return res.status(400).json({error:'Invalid patient chart entry id'});
+ const result=await query('DELETE FROM patient_chart_entries WHERE id=$1 AND patient_id=$2 RETURNING section,title',[entryId.data,id.data]);if(!result.rows[0])return res.status(404).json({error:'Patient chart entry not found'});await audit(req.actor!.id,'patient.chart_entry_deleted','patient',id.data,{entryId:entryId.data,...result.rows[0]});return res.status(204).end();
+});
+router.get('/patients/:id/clinical-notes',authenticate,requirePermission('patients:read'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ return res.json((await query(`SELECT n.id,n.note_at,n.diagnosis,n.note_text,n.doctor_mongo_id,COALESCE(NULLIF(s.full_name,''),NULLIF(n.doctor_name_snapshot,''),'Unknown doctor') AS doctor_name
+   FROM patient_clinical_notes n LEFT JOIN staff s ON s.id=n.doctor_staff_id WHERE n.patient_id=$1 ORDER BY n.note_at DESC NULLS LAST,n.created_at DESC`,[id.data])).rows);
+});
+router.get('/patients/:id/vitals',authenticate,requirePermission('patients:read'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ return res.json((await query(`SELECT v.id,v.recorded_at_text,v.blood_pressure,v.pulse,v.temperature,v.height,v.weight,v.bmi,v.spo,v.oxygen,v.respiratory,v.rbs,v.staff_mongo_id,
+   COALESCE(NULLIF(s.full_name,''),NULLIF(v.staff_name_snapshot,''),'Unknown staff') AS staff_name
+   FROM patient_vitals v LEFT JOIN staff s ON s.id=v.staff_id WHERE v.patient_id=$1 ORDER BY v.created_at DESC,v.id`,[id.data])).rows);
+});
+router.get('/patients/:id/diagnoses',authenticate,requirePermission('patients:read'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ return res.json((await query(`SELECT d.id,d.name,d.confirmation_type,d.timestamp_value::text AS timestamp_value,
+   COALESCE(NULLIF(s.full_name,''),NULLIF(d.staff_name_snapshot,''),NULLIF(d.staff_reference,''),'Unknown staff') AS staff_name
+   FROM patient_diagnoses d LEFT JOIN staff s ON s.id=d.staff_id WHERE d.patient_id=$1 ORDER BY d.timestamp_value DESC NULLS LAST,d.created_at DESC`,[id.data])).rows);
+});
+router.post('/patients/:id/diagnoses',authenticate,requireAnyPermission(['patients:manage','clinical_notes:manage','patient_diagnoses:manage']),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const b=validate(patientDiagnosisSchema,req.body,res);if(!id.success)return res.status(400).json({error:'Invalid patient id'});if(!b)return;
+ const result=await query(`INSERT INTO patient_diagnoses(patient_id,patient_mongo_id,name,confirmation_type,timestamp_value,staff_id,staff_reference,staff_name_snapshot)
+   SELECT p.id,COALESCE(p.mongo_id,''),d.name,$3,(EXTRACT(EPOCH FROM clock_timestamp())*1000)::numeric,s.id,COALESCE(s.mongo_id::text,''),s.full_name
+   FROM patients p JOIN staff s ON s.id=$2 JOIN diagnosis_catalog d ON lower(d.name)=lower($4) AND d.active=true WHERE p.id=$1
+   RETURNING id,name,confirmation_type,timestamp_value::text AS timestamp_value,staff_name_snapshot AS staff_name`,[id.data,req.actor!.id,b.type,b.name]);
+ if(!result.rows[0])return res.status(400).json({error:'Select a diagnosis from the catalogue'});await audit(req.actor!.id,'patient.diagnosis_added','patient',id.data,{name:b.name,type:b.type});return res.status(201).json(result.rows[0]);
+});
+router.patch('/patients/:id/vitals/:vitalId',authenticate,requireAnyPermission(['patients:manage','vitals:manage']),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const vitalId=idSchema.safeParse(req.params.vitalId);const b=validate(patientVitalEditSchema,req.body,res);if(!id.success||!vitalId.success)return res.status(400).json({error:'Invalid patient vital record id'});if(!b)return;
+ const result=await query(`UPDATE patient_vitals SET recorded_at_text=$3,blood_pressure=$4,pulse=$5,temperature=$6,height=$7,weight=$8,bmi=$9,spo=$10,oxygen=$11,respiratory=$12,rbs=$13,updated_at=now()
+  WHERE id=$1 AND patient_id=$2 RETURNING id`,[vitalId.data,id.data,b.date,b.bloodPressure,b.pulse,b.temperature,b.height,b.weight,b.bmi,b.spo,b.oxygen,b.respiratory,b.rbs]);
+ if(!result.rows[0])return res.status(404).json({error:'Patient vital record not found'});await audit(req.actor!.id,'patient.vital_updated','patient',id.data,{vitalId:vitalId.data});return res.json({ok:true});
+});
+router.get('/patients/:id/clinical-notes/draft',authenticate,requireAnyPermission(['patients:manage','clinical_notes:manage']),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ const result=await query('SELECT diagnosis,note_text,updated_at FROM patient_clinical_note_drafts WHERE patient_id=$1 AND doctor_staff_id=$2',[id.data,req.actor!.id]);return res.json(result.rows[0]??null);
+});
+router.put('/patients/:id/clinical-notes/draft',authenticate,requireAnyPermission(['patients:manage','clinical_notes:manage']),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const b=validate(patientClinicalNoteDraftSchema,req.body,res);if(!id.success)return res.status(400).json({error:'Invalid patient id'});if(!b)return;
+ const result=await query(`INSERT INTO patient_clinical_note_drafts(patient_id,doctor_staff_id,diagnosis,note_text)
+   SELECT p.id,$2,$3,$4 FROM patients p WHERE p.id=$1
+   ON CONFLICT(patient_id,doctor_staff_id) DO UPDATE SET diagnosis=EXCLUDED.diagnosis,note_text=EXCLUDED.note_text,updated_at=now()
+   RETURNING diagnosis,note_text,updated_at`,[id.data,req.actor!.id,b.diagnosis,b.note]);
+ if(!result.rows[0])return res.status(404).json({error:'Patient not found'});return res.json(result.rows[0]);
+});
+router.delete('/patients/:id/clinical-notes/draft',authenticate,requireAnyPermission(['patients:manage','clinical_notes:manage']),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});await query('DELETE FROM patient_clinical_note_drafts WHERE patient_id=$1 AND doctor_staff_id=$2',[id.data,req.actor!.id]);return res.status(204).end();
+});
+router.post('/patients/:id/clinical-notes',authenticate,requireAnyPermission(['patients:manage','clinical_notes:manage']),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const b=validate(patientClinicalNoteSchema,req.body,res);if(!id.success)return res.status(400).json({error:'Invalid patient id'});if(!b)return;
+ const client=await pool.connect();try{await client.query('BEGIN');const result=await client.query(`INSERT INTO patient_clinical_notes(patient_id,patient_mongo_id,doctor_staff_id,doctor_mongo_id,doctor_name_snapshot,note_at,diagnosis,note_text)
+   SELECT p.id,COALESCE(p.mongo_id,''),s.id,COALESCE(s.mongo_id,''),s.full_name,now(),$3,$4 FROM patients p JOIN staff s ON s.id=$2 WHERE p.id=$1
+   RETURNING id,note_at,diagnosis,note_text,doctor_mongo_id,doctor_name_snapshot AS doctor_name`,[id.data,req.actor!.id,b.diagnosis,b.note]);
+  if(!result.rows[0]){await client.query('ROLLBACK');return res.status(404).json({error:'Patient or staff account not found'})}await client.query('DELETE FROM patient_clinical_note_drafts WHERE patient_id=$1 AND doctor_staff_id=$2',[id.data,req.actor!.id]);await client.query('COMMIT');await audit(req.actor!.id,'patient.clinical_note_added','patient',id.data,{diagnosis:b.diagnosis});return res.status(201).json(result.rows[0]);
+ }catch(error){await client.query('ROLLBACK').catch(()=>undefined);throw error}finally{client.release()}
 });
 router.post('/patients',authenticate,requirePermission('patients:manage'),async(req,res)=>{
  const b=validate(patientSchema,req.body,res);if(!b)return;
@@ -428,8 +560,8 @@ router.post('/patients/:id/visits/returning',authenticate,requirePermission('pat
 });
 router.get('/patients/:id/charges',authenticate,requirePermission('patients:read'),async(req,res)=>{
  const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
- const [patient,charges,services,visits]=await Promise.all([query('SELECT * FROM patients WHERE id=$1',[id.data]),query(`SELECT c.*,s.name AS service_name,s.billing_unit FROM patient_charges c JOIN billable_services s ON s.id=c.service_id WHERE c.patient_id=$1 ORDER BY c.created_at DESC`,[id.data]),query('SELECT * FROM billable_services WHERE active=true ORDER BY name'),query(`SELECT v.*,s.full_name AS recorded_by FROM patient_visits v LEFT JOIN staff s ON s.id=v.recorded_by WHERE v.patient_id=$1 ORDER BY v.created_at DESC LIMIT 100`,[id.data])]);
- if(!patient.rows[0])return res.status(404).json({error:'Patient not found'});return res.json({patient:patient.rows[0],charges:charges.rows,services:services.rows,visits:visits.rows});
+ const [patient,charges,services,visits,diagnosisVisits]=await Promise.all([query('SELECT * FROM patients WHERE id=$1',[id.data]),query(`SELECT c.*,s.name AS service_name,s.billing_unit FROM patient_charges c JOIN billable_services s ON s.id=c.service_id WHERE c.patient_id=$1 ORDER BY c.created_at DESC`,[id.data]),query('SELECT * FROM billable_services WHERE active=true ORDER BY name'),query(`SELECT v.*,s.full_name AS recorded_by FROM patient_visits v LEFT JOIN staff s ON s.id=v.recorded_by WHERE v.patient_id=$1 ORDER BY v.created_at DESC LIMIT 100`,[id.data]),query(`SELECT count(*)::int AS count FROM patient_diagnoses d JOIN patients p ON p.id=$1 WHERE (p.mongo_id IS NOT NULL AND d.patient_mongo_id=p.mongo_id) OR (p.mongo_id IS NULL AND d.patient_id=p.id)`,[id.data])]);
+ if(!patient.rows[0])return res.status(404).json({error:'Patient not found'});return res.json({patient:patient.rows[0],charges:charges.rows,services:services.rows,visits:visits.rows,diagnosisVisitCount:diagnosisVisits.rows[0]?.count??0});
 });
 router.post('/patients/:id/charges',authenticate,requirePermission('patients:manage'),async(req,res)=>{
  const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});const b=validate(chargeSchema.omit({patientId:true}),{...req.body,patientId:id.data},res);if(!b)return;

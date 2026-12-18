@@ -15,6 +15,6 @@ export const config = {
   host: process.env.HOST ?? '127.0.0.1',
   port: Number(process.env.PORT ?? 3000),
   cookieSecure: process.env.COOKIE_SECURE === 'true',
-  tokenMinutes: 30,
+  sessionCookieMaxAgeMs: 400 * 24 * 60 * 60 * 1000,
   cookieName: 'hospital_session',
 };

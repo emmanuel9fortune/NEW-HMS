@@ -43,6 +43,14 @@ function validIsoDate(value: unknown): string | null {
   return Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== match[1] ? null : match[1]!;
 }
 
+function mongoCreatedAt(value: unknown): string | null {
+  const raw = stringValue(value);
+  if (!raw) return null;
+  const numeric = /^\d{10,13}$/.test(raw) ? Number(raw) : null;
+  const date = numeric === null ? new Date(raw) : new Date(raw.length === 10 ? numeric * 1000 : numeric);
+  return Number.isNaN(date.valueOf()) ? null : date.toISOString();
+}
+
 function numericAge(value: unknown): number | null {
   const raw = stringValue(value);
   if (!raw || !/^\d+(?:\.\d+)?$/.test(raw)) return null;
@@ -60,6 +68,7 @@ try {
   const patients = JSON.parse(await readFile(exportFile, 'utf8')) as MongoPatient[];
   const client = await pool.connect();
   let unsupportedDateCount = 0;
+  let missingMongoCreatedAt = 0;
   try {
     await client.query('BEGIN');
     for (const patient of patients) {
@@ -67,16 +76,19 @@ try {
       const dob = stringValue(patient.dateOfBirth);
       const dateOfBirth = dob ? validIsoDate(dob) : null;
       if (dob && !dateOfBirth) unsupportedDateCount += 1;
-      await client.query(`INSERT INTO patients(mongo_id,mongo_data,patient_number,full_name,date_of_birth,sex,phone,address,age,age_type,religion,next_of_kin,next_of_kin_phone)
-        VALUES($1,$2::jsonb,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      const createdAt = mongoCreatedAt(patient.timeStamp ?? patient.timestamp);
+      if (!createdAt) missingMongoCreatedAt += 1;
+      await client.query(`INSERT INTO patients(mongo_id,mongo_data,patient_number,full_name,date_of_birth,sex,phone,address,age,age_type,religion,next_of_kin,next_of_kin_phone,created_at)
+        VALUES($1,$2::jsonb,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE(NULLIF($14,'')::timestamptz,now()))
         ON CONFLICT(mongo_id) WHERE mongo_id IS NOT NULL DO UPDATE SET
           mongo_data=EXCLUDED.mongo_data,full_name=EXCLUDED.full_name,date_of_birth=EXCLUDED.date_of_birth,
           sex=EXCLUDED.sex,phone=EXCLUDED.phone,address=EXCLUDED.address,age=EXCLUDED.age,age_type=EXCLUDED.age_type,
-          religion=EXCLUDED.religion,next_of_kin=EXCLUDED.next_of_kin,next_of_kin_phone=EXCLUDED.next_of_kin_phone`, [
+          religion=EXCLUDED.religion,next_of_kin=EXCLUDED.next_of_kin,next_of_kin_phone=EXCLUDED.next_of_kin_phone,
+          created_at=COALESCE(NULLIF($14,'')::timestamptz,patients.created_at)`, [
         id, JSON.stringify(patient), `MONGO-${id}`, stringValue(patient.name) || 'Unknown patient',
         dateOfBirth, stringValue(patient.sex).toLowerCase().replace(/^./, c => c.toUpperCase()), stringValue(patient.phone),
         stringValue(patient.address), numericAge(patient.age), ageType(patient.AgeType), stringValue(patient.religion),
-        stringValue(patient.nextOfKin), stringValue(patient.nextOfKinPhone),
+        stringValue(patient.nextOfKin), stringValue(patient.nextOfKinPhone), createdAt ?? '',
       ]);
     }
     await client.query('COMMIT');
@@ -86,7 +98,7 @@ try {
   } finally {
     client.release();
   }
-  console.log(`Imported ${patients.length} ofm.patients records. Original MongoDB documents and _id values are preserved; ${unsupportedDateCount} non-ISO birth date(s) remain in mongo_data and were not converted.`);
+  console.log(`Imported ${patients.length} ofm.patients records, including MongoDB card creation timestamps; ${missingMongoCreatedAt} records had no usable creation timestamp. Original MongoDB documents and _id values are preserved; ${unsupportedDateCount} non-ISO birth date(s) remain in mongo_data and were not converted.`);
 } finally {
   await pool.end();
   await rm(tempDir, { recursive: true, force: true });

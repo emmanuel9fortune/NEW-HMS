@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from './config.js';
 import { query } from './db.js';
+import { issueSession, renewSessionCookie } from './sessions.js';
 
 export type Actor = {
   id: string;
@@ -43,6 +44,8 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     const actor = result.rows[0];
     if (!actor?.active || payload.credential !== actor.passkey_lookup) return res.status(401).json({ error: 'Sign in required' });
     req.actor = actor;
+    if (typeof payload.exp === 'number') issueSession(res, actor.id, actor.passkey_lookup);
+    else renewSessionCookie(res, token);
     return next();
   } catch {
     return res.status(401).json({ error: 'Sign in required' });
