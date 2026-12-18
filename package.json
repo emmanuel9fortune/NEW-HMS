@@ -1,0 +1,24 @@
+{
+  "name": "hospital-management-system",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20.19.0" },
+  "workspaces": ["apps/server", "apps/web", "apps/desktop"],
+  "scripts": {
+    "dev": "concurrently -k \"npm run dev --workspace=@hospital/server\" \"npm run dev --workspace=@hospital/web\"",
+    "dev:desktop": "npm run dev:desktop --workspace=@hospital/desktop",
+    "build": "npm run build --workspace @hospital/web && npm run build --workspace @hospital/server",
+    "start": "npm run start --workspace=@hospital/server",
+    "migrate": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/migrate.ts",
+    "seed:demo-drugs": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/seed-demo-drugs.ts",
+    "import:ofm-utils": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-ofm-utils.ts",
+    "bootstrap:admin": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/bootstrap-admin.ts",
+    "reset:superadmin": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/reset-superadmin.ts"
+  },
+  "devDependencies": {
+    "@inquirer/prompts": "^7.2.0",
+    "concurrently": "^9.2.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

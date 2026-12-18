@@ -1,0 +1,18 @@
+export const permissionCatalog: Record<string, string> = {
+  'staff:read': 'View staff accounts',
+  'staff:create': 'Create staff accounts',
+  'staff:update': 'Update or deactivate staff accounts',
+  'roles:manage': 'Create roles, grant permissions, and assign roles',
+  'audit:read': 'View audit history',
+  'drugs:read': 'Search and view drug inventory and expiry status',
+  'drugs:manage': 'Add drugs and record stock batches',
+  'consumables:read': 'Search and view consumables inventory and stock alerts',
+  'consumables:manage': 'Add consumables, receive batches, and record usage or damage',
+  'finance:read': 'View utility bills and service fees',
+  'finance:manage': 'Record and update utility bills and service fees',
+  'patients:read': 'View patient records and charges',
+  'patients:manage': 'Register patients and add billable services or patient charges',
+  'utilities:read': 'View utility inventory and usage',
+  'utilities:manage': 'Add utility inventory and record receipts or usage',
+  'system:configure': 'Manage system configuration and online publishing',
+};
