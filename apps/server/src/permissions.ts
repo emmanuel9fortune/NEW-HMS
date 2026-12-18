@@ -6,6 +6,8 @@ export const permissionCatalog: Record<string, string> = {
   'audit:read': 'View audit history',
   'drugs:read': 'Search and view drug inventory and expiry status',
   'drugs:manage': 'Add drugs and record stock batches',
+  'drug_history:read': 'View prescription, dispensing, expiry, and depletion history for drugs',
+  'drug_history:manage': 'Record prescriptions and link dispenses to prescriptions',
   'consumables:read': 'Search and view consumables inventory and stock alerts',
   'consumables:manage': 'Add consumables, receive batches, and record usage or damage',
   'finance:read': 'View utility bills and service fees',

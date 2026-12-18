@@ -62,3 +62,15 @@ export function requirePermission(code: string) {
     return next();
   };
 }
+
+export function requireAnyPermission(codes: string[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const actor = req.actor;
+    if (!actor) return res.status(401).json({ error: 'Sign in required' });
+    if (actor.must_change_passkey) return res.status(403).json({ error: 'Generate your personal passkey before using this function' });
+    if (!actor.permissions.includes('*') && !codes.some((code) => actor.permissions.includes(code))) {
+      return res.status(403).json({ error: 'Permission denied' });
+    }
+    return next();
+  };
+}

@@ -1,7 +1,8 @@
 import 'dotenv/config';
-import { readFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 
 type OfmRecord = {
@@ -11,8 +12,22 @@ type OfmRecord = {
   limit?: unknown; explimit?: unknown; unit?: unknown; class?: unknown;
 };
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const records = JSON.parse(await readFile(path.join(root, 'scripts/ofm-import-tmp/ofm-utils.json'), 'utf8')) as OfmRecord[];
+const mongoUri = process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017';
+const mongoExport = process.env.MONGOEXPORT_PATH ?? (process.platform === 'win32'
+  ? 'C:\\Program Files\\MongoDB\\Server\\7.0\\bin\\mongoexport.exe'
+  : 'mongoexport');
+async function exportUtils():Promise<OfmRecord[]>{
+  const tempDir=await mkdtemp(path.join(os.tmpdir(),'hospital-ofm-utils-'));
+  const exportFile=path.join(tempDir,'utils.json');
+  try{
+    await new Promise<void>((resolve,reject)=>{
+      const child=spawn(mongoExport,['--uri',mongoUri,'--db=ofm','--collection=utils','--jsonArray',`--out=${exportFile}`],{stdio:'ignore'});
+      child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(new Error(`mongoexport failed for ofm.utils (exit ${code})`)));
+    });
+    return JSON.parse(await readFile(exportFile,'utf8')) as OfmRecord[];
+  }finally{await rm(tempDir,{recursive:true,force:true})}
+}
+const records = await exportUtils();
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 

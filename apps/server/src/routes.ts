@@ -1,8 +1,11 @@
 import { Router } from 'express';
+import { spawn } from 'node:child_process';
 import argon2 from 'argon2';
 import rateLimit from 'express-rate-limit';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { authenticate, requirePermission } from './auth.js';
+import { authenticate, requireAnyPermission, requirePermission } from './auth.js';
 import { audit } from './audit.js';
 import { config } from './config.js';
 import { pool, query } from './db.js';
@@ -12,9 +15,26 @@ import { issueSession } from './sessions.js';
 
 export const router = Router();
 const loginLimiter = rateLimit({ windowMs: 10 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false });
-const loginSchema = z.object({ passkey: z.string().trim().regex(/^[A-Za-z0-9_-]{24}$/, 'Enter the 24-character passkey') });
+const passkeySchema = z.string().trim().min(4, 'Passkeys must be at least 4 characters').regex(/^[A-Za-z0-9_-]+$/, 'Use only letters, numbers, underscores, or hyphens');
+const loginSchema = z.object({ passkey: passkeySchema });
+const changeOwnPasskeySchema = z.object({passkey:passkeySchema,confirmPasskey:passkeySchema}).refine(value=>value.passkey===value.confirmPasskey,{path:['confirmPasskey'],message:'The passkeys do not match'});
 const createStaffSchema = z.object({
   fullName: z.string().trim().min(1).max(160),
+  passkey: passkeySchema,
+  roleId: z.string().uuid().optional().or(z.literal('')),
+  department: z.string().trim().max(120).optional().default(''),
+  dateOfBirth: z.string().date().optional().or(z.literal('')),
+  phoneNumber: z.string().trim().max(40).optional().default(''),
+  email: z.string().trim().max(254).email().or(z.literal('')).optional().default(''),
+  stateOfOrigin: z.string().trim().max(120).optional().default(''),
+  lga: z.string().trim().max(120).optional().default(''),
+  nationality: z.string().trim().max(120).optional().default(''),
+  qualification: z.string().trim().max(300).optional().default(''),
+  nextOfKinName: z.string().trim().max(160).optional().default(''),
+  nextOfKinPhone: z.string().trim().max(40).optional().default(''),
+  homeAddress: z.string().trim().max(2000).optional().default(''),
+  refereeGuarantor: z.string().trim().max(300).optional().default(''),
+  photoDataUrl: z.string().max(700_000).regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/).optional().default(''),
 });
 const roleSchema = z.object({
   name: z.string().trim().min(2).max(80),
@@ -89,12 +109,61 @@ const batchMovementSchema = z.object({
   quantity: z.coerce.number().positive().max(1_000_000_000),
   notes: z.string().trim().max(500).default(''),
 });
+const drugPrescriptionSchema = z.object({
+  patientId: z.string().uuid().nullable().optional(),
+  patientName: z.string().trim().min(1).max(180),
+  quantity: z.coerce.number().positive().max(1_000_000_000),
+  unitName: z.string().trim().min(1).max(32),
+  dose: z.string().trim().max(120).default(''),
+  frequency: z.string().trim().max(120).default(''),
+  duration: z.string().trim().max(80).default(''),
+  notes: z.string().trim().max(500).default(''),
+});
+const drugSaleSchema = batchMovementSchema.extend({
+  prescriptionId: z.string().uuid().nullable().optional(),
+  patientName: z.string().trim().max(180).default(''),
+});
 const financeEntrySchema = z.object({ entryType:z.enum(['utility_bill','service_fee']),category:z.string().trim().min(2).max(80),description:z.string().trim().max(300).default(''),amount:z.coerce.number().nonnegative().max(1_000_000_000_000),status:z.enum(['recorded','paid','waived']).default('recorded'),referenceNumber:z.string().trim().max(100).default(''),periodStart:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),periodEnd:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')) });
-const patientSchema=z.object({fullName:z.string().trim().min(1).max(180),patientNumber:z.string().trim().min(2).max(32),dateOfBirth:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),sex:z.string().trim().max(24).default(''),phone:z.string().trim().max(40).default('')});
+const patientSchema=z.object({fullName:z.string().trim().min(1).max(180),patientNumber:z.string().trim().min(2).max(32).optional(),dateOfBirth:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),age:z.preprocess(v=>v===''||v===null||v===undefined?undefined:v,z.coerce.number().min(0).max(130).optional()),ageType:z.enum(['days','weeks','months','years']).optional().or(z.literal('')),sex:z.enum(['Male','Female','']).default(''),phone:z.string().trim().max(40).default(''),address:z.string().trim().max(1000).default(''),religion:z.string().trim().max(80).default(''),nextOfKin:z.string().trim().max(180).default(''),nextOfKinPhone:z.string().trim().max(40).default('')});
+const familyPatientSchema=patientSchema.extend({familyMemberCount:z.coerce.number().int().min(1).max(100)});
+const patientCardBillingSchema=z.object({morningStart:z.string().regex(/^\d{2}:\d{2}$/),eveningStart:z.string().regex(/^\d{2}:\d{2}$/),morningAmountNgn:z.coerce.number().nonnegative().max(1_000_000_000),eveningAmountNgn:z.coerce.number().nonnegative().max(1_000_000_000),familyMorningAmountNgn:z.preprocess(v=>v===''||v===null||v===undefined?null:Number(v),z.number().nonnegative().max(1_000_000_000).nullable()),familyEveningAmountNgn:z.preprocess(v=>v===''||v===null||v===undefined?null:Number(v),z.number().nonnegative().max(1_000_000_000).nullable())});
+const diagnosisSchema=z.object({name:z.string().trim().min(2).max(180),description:z.string().trim().max(500).default('')});
+const clinicalCatalogSchema=z.object({itemType:z.enum(['service','test','scan']),name:z.string().trim().min(2).max(180),description:z.string().trim().max(500).default(''),priceNgn:z.coerce.number().nonnegative().max(1_000_000_000)});
+const antenatalPackagePricesSchema=z.object({basic:z.coerce.number().nonnegative().max(1_000_000_000),silver:z.coerce.number().nonnegative().max(1_000_000_000),gold:z.coerce.number().nonnegative().max(1_000_000_000)});
 const serviceSchema=z.object({name:z.string().trim().min(2).max(120),billingUnit:z.enum(['hour','day','use','flat']),rateNgn:z.coerce.number().nonnegative().max(1_000_000_000)});
+const appSettingsSchema=z.object({appName:z.string().trim().min(1).max(80),primaryColor:z.string().regex(/^#[0-9a-fA-F]{6}$/),logoDataUrl:z.string().max(700_000).regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/).nullable()});
 const chargeSchema=z.object({patientId:z.string().uuid(),serviceId:z.string().uuid(),quantity:z.coerce.number().positive().max(100000),serviceStart:z.string().datetime().optional(),serviceEnd:z.string().datetime().optional(),notes:z.string().trim().max(500).default('')});
 const utilityItemSchema=z.object({name:z.string().trim().min(1).max(120),baseUnit:z.string().trim().min(1).max(32),initialQuantity:z.coerce.number().nonnegative().max(1e12).default(0),lowStockLimit:z.coerce.number().nonnegative().max(1e12).default(0),purchaseCostPerUnit:z.number().nonnegative().nullable().optional()});
 const utilityMovementSchema=z.object({utilityId:z.string().uuid(),movementType:z.enum(['received','used']),quantity:z.coerce.number().positive().max(1e12),notes:z.string().trim().max(500).default('')});
+
+const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..');
+let mongoMigrationActive=false;
+type MigrationStepResult={name:string;status:'completed'|'failed';exitCode:number|null;output:string;error:string};
+function runImportScript(name:string):Promise<MigrationStepResult>{
+ const scripts:Record<string,string>={'patients':'scripts/import-mongo-patients.ts','staff':'scripts/import-mongo-staff.ts','inventory':'scripts/import-ofm-utils.ts','catalogs':'scripts/import-ofm-catalogs.ts'};
+ const script=scripts[name];if(!script)throw new Error('Unknown MongoDB import step');
+ return new Promise((resolve)=>{
+  const child=spawn(process.execPath,['--import','./scripts/tsx-windows-compat.mjs','--import','tsx',script],{cwd:projectRoot,env:process.env,stdio:['ignore','pipe','pipe']});
+  let output='';let error='';
+  const append=(current:string,chunk:Buffer)=>`${current}${chunk.toString('utf8')}`.slice(-8000);
+  child.stdout.on('data',(chunk:Buffer)=>{output=append(output,chunk)});child.stderr.on('data',(chunk:Buffer)=>{error=append(error,chunk)});
+  child.once('error',(e)=>resolve({name,status:'failed',exitCode:null,output,error:`Could not start import: ${e.message}`}));
+  child.once('exit',(code)=>resolve({name,status:code===0?'completed':'failed',exitCode:code,output,error}));
+ });
+}
+async function performMongoMigration(runId:string,actorId:string){
+ const steps:MigrationStepResult[]=[];
+ try{
+  for(const name of ['patients','staff','inventory','catalogs'])steps.push(await runImportScript(name));
+  const failed=steps.filter(step=>step.status==='failed').length;
+  const status=failed===0?'completed':failed===steps.length?'failed':'partial';
+  await query('UPDATE data_migration_runs SET status=$2,details=$3::jsonb,finished_at=now(),error=$4 WHERE id=$1',[runId,status,JSON.stringify(steps),failed?`${failed} import step(s) failed`:null]);
+  await audit(actorId,'migration.mongo_finished','data_migration_run',runId,{status,steps:steps.map(({name,status:stepStatus,exitCode})=>({name,status:stepStatus,exitCode}))});
+ }catch(error){
+  const message=error instanceof Error?error.message:'MongoDB migration failed';
+  await query("UPDATE data_migration_runs SET status='failed',details=$2::jsonb,error=$3,finished_at=now() WHERE id=$1",[runId,JSON.stringify(steps),message]).catch(()=>undefined);
+ }finally{mongoMigrationActive=false}
+}
 
 function safeUser(actor: NonNullable<Express.Request['actor']>) {
   return {
@@ -173,6 +242,19 @@ router.post('/auth/rotate-passkey', authenticate, async (req, res) => {
   return res.json({ passkey: passkey.value });
 });
 
+router.put('/auth/passkey',authenticate,async(req,res)=>{
+  const body=validate(changeOwnPasskeySchema,req.body,res);if(!body)return;
+  const lookup=lookupPasskey(body.passkey);
+  if(lookup===req.actor!.passkey_lookup)return res.status(400).json({error:'Choose a passkey different from your current one'});
+  const existing=await query('SELECT id FROM staff WHERE passkey_lookup=$1 AND id<>$2',[lookup,req.actor!.id]);
+  if(existing.rowCount)return res.status(409).json({error:'That passkey is already assigned to another staff member'});
+  try{
+    await savePasskeyChange(req.actor!.id,lookup,await hashPasskey(body.passkey),false,req.actor!.id,'auth.passkey_changed');
+  }catch(error){if(typeof error==='object'&&error!==null&&'code'in error&&(error as {code?:unknown}).code==='23505')return res.status(409).json({error:'That passkey is already assigned to another staff member'});throw error}
+  issueSession(res,req.actor!.id,lookup);
+  return res.json({ok:true});
+});
+
 router.get('/admin/permissions', authenticate, requirePermission('roles:manage'), (_req, res) => {
   return res.json(Object.entries(permissionCatalog).map(([code, description]) => ({ code, description })));
 });
@@ -209,23 +291,151 @@ router.post('/finance/entries', authenticate, requirePermission('finance:manage'
   return res.status(201).json(entry);
 });
 
+router.get('/app-settings',async(_req,res)=>{
+ const result=await query('SELECT app_name,primary_color,logo_data_url,updated_at FROM app_settings WHERE singleton_id=1');
+ const row=result.rows[0] as {app_name:string;primary_color:string;logo_data_url:string|null;updated_at:string}|undefined;
+ return res.json(row?{appName:row.app_name,primaryColor:row.primary_color.trim(),logoDataUrl:row.logo_data_url,updatedAt:row.updated_at}:{appName:'Carepoint',primaryColor:'#276e61',logoDataUrl:null,updatedAt:null});
+});
+router.put('/admin/app-settings',authenticate,requirePermission('*'),async(req,res)=>{
+ const b=validate(appSettingsSchema,req.body,res);if(!b)return;
+ const result=await query(`UPDATE app_settings SET app_name=$1,primary_color=$2,logo_data_url=$3,updated_by=$4,updated_at=now() WHERE singleton_id=1 RETURNING app_name,primary_color,logo_data_url,updated_at`,[b.appName,b.primaryColor,b.logoDataUrl,req.actor!.id]);
+ const row=result.rows[0] as {app_name:string;primary_color:string;logo_data_url:string|null;updated_at:string};
+ await audit(req.actor!.id,'app.settings_updated','app_settings','1',{appName:b.appName,primaryColor:b.primaryColor,logoUpdated:b.logoDataUrl!==null});
+ return res.json({appName:row.app_name,primaryColor:row.primary_color.trim(),logoDataUrl:row.logo_data_url,updatedAt:row.updated_at});
+});
+router.get('/admin/data-migrations',authenticate,requirePermission('*'),async(_req,res)=>{
+ const result=await query('SELECT id,migration_key,status,details,error,started_at,finished_at FROM data_migration_runs ORDER BY started_at DESC LIMIT 10');return res.json(result.rows);
+});
+router.get('/admin/data-migrations/:id',authenticate,requirePermission('*'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid migration run id'});
+ const result=await query('SELECT id,migration_key,status,details,error,started_at,finished_at FROM data_migration_runs WHERE id=$1',[id.data]);if(!result.rows[0])return res.status(404).json({error:'Migration run not found'});return res.json(result.rows[0]);
+});
+router.post('/admin/data-migrations/mongo',authenticate,requirePermission('*'),async(req,res)=>{
+ if(mongoMigrationActive)return res.status(409).json({error:'A MongoDB migration is already running'});
+ mongoMigrationActive=true;
+ try{
+  const result=await query(`INSERT INTO data_migration_runs(migration_key,status,started_by) VALUES('mongo_to_postgresql','running',$1) RETURNING id,status,started_at`,[req.actor!.id]);
+  const run=result.rows[0] as {id:string;status:string;started_at:string};
+  await audit(req.actor!.id,'migration.mongo_started','data_migration_run',run.id,{steps:['patients','inventory','catalogs']});
+  void performMongoMigration(run.id,req.actor!.id);
+  return res.status(202).json(run);
+ }catch(error){mongoMigrationActive=false;throw error}
+});
+
+router.get('/admin/patient-card-billing',authenticate,requirePermission('patients:read'),async(_req,res)=>{
+ const result=await query('SELECT morning_start::text AS morning_start,evening_start::text AS evening_start,morning_amount_ngn,evening_amount_ngn,family_morning_amount_ngn,family_evening_amount_ngn,updated_at FROM patient_card_billing_config WHERE singleton_id=1');
+ return res.json(result.rows[0]??null);
+});
+router.put('/admin/patient-card-billing',authenticate,requirePermission('*'),async(req,res)=>{
+ const b=validate(patientCardBillingSchema,req.body,res);if(!b)return;
+ if(b.morningStart===b.eveningStart)return res.status(400).json({error:'Morning and evening start times must be different'});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const result=await client.query(`UPDATE patient_card_billing_config SET morning_start=$1::time,evening_start=$2::time,morning_amount_ngn=$3,evening_amount_ngn=$4,family_morning_amount_ngn=$5,family_evening_amount_ngn=$6,updated_by=$7,updated_at=now() WHERE singleton_id=1 RETURNING morning_start::text AS morning_start,evening_start::text AS evening_start,morning_amount_ngn,evening_amount_ngn,family_morning_amount_ngn,family_evening_amount_ngn,updated_at`,[b.morningStart,b.eveningStart,b.morningAmountNgn,b.eveningAmountNgn,b.familyMorningAmountNgn,b.familyEveningAmountNgn,req.actor!.id]);
+  await client.query(`UPDATE billable_services SET rate_ngn=$1,active=true WHERE name='Morning card'`,[b.morningAmountNgn]);
+  await client.query(`UPDATE billable_services SET rate_ngn=$1,active=true WHERE name='Evening card'`,[b.eveningAmountNgn]);
+  await client.query(`UPDATE billable_services SET rate_ngn=COALESCE($1::numeric,rate_ngn),active=($1::numeric IS NOT NULL) WHERE name='Family morning card'`,[b.familyMorningAmountNgn]);
+  await client.query(`UPDATE billable_services SET rate_ngn=COALESCE($1::numeric,rate_ngn),active=($1::numeric IS NOT NULL) WHERE name='Family evening card'`,[b.familyEveningAmountNgn]);
+  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'patient.card_billing_configured','patient_card_billing_config','1',$2)`,[req.actor!.id,JSON.stringify(b)]);
+  await client.query('COMMIT');return res.json(result.rows[0]);
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+});
+
+router.get('/diagnoses',authenticate,requirePermission('patients:read'),async(_req,res)=>res.json((await query('SELECT id,name,description,active,created_at FROM diagnosis_catalog WHERE active=true ORDER BY name')).rows));
+router.post('/diagnoses',authenticate,requirePermission('patients:manage'),async(req,res)=>{const b=validate(diagnosisSchema,req.body,res);if(!b)return;const result=await query(`INSERT INTO diagnosis_catalog(name,description,created_by) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING *`,[b.name,b.description,req.actor!.id]);if(!result.rows[0])return res.status(409).json({error:'That diagnosis is already in the catalogue'});await audit(req.actor!.id,'diagnosis.created','diagnosis_catalog',result.rows[0]!.id,{name:b.name});return res.status(201).json(result.rows[0]);});
+
+router.get('/clinical-catalog',authenticate,requirePermission('patients:read'),async(req,res)=>{const type=String(req.query.type??'').trim();if(type&&!['service','test','scan'].includes(type))return res.status(400).json({error:'Invalid clinical catalogue type'});return res.json((await query(`SELECT id,item_type,name,description,price_ngn,active,created_at,updated_at FROM clinical_catalog_items WHERE active=true AND ($1='' OR item_type=$1) ORDER BY item_type,name`,[type])).rows)});
+router.post('/clinical-catalog',authenticate,requirePermission('patients:manage'),async(req,res)=>{const b=validate(clinicalCatalogSchema,req.body,res);if(!b)return;const result=await query(`INSERT INTO clinical_catalog_items(item_type,name,description,price_ngn,created_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING *`,[b.itemType,b.name,b.description,b.priceNgn,req.actor!.id]);if(!result.rows[0])return res.status(409).json({error:'That item is already in the catalogue'});await audit(req.actor!.id,'clinical_catalog_item.created','clinical_catalog_items',result.rows[0]!.id,{itemType:b.itemType,name:b.name,priceNgn:b.priceNgn});return res.status(201).json(result.rows[0]);});
+
+router.get('/antenatal-package-prices',authenticate,requirePermission('patients:read'),async(_req,res)=>res.json((await query('SELECT tier,price_ngn,updated_at FROM antenatal_package_prices ORDER BY CASE tier WHEN \'basic\' THEN 1 WHEN \'silver\' THEN 2 ELSE 3 END')).rows));
+router.put('/antenatal-package-prices',authenticate,requirePermission('*'),async(req,res)=>{const b=validate(antenatalPackagePricesSchema,req.body,res);if(!b)return;const client=await pool.connect();try{await client.query('BEGIN');for(const tier of ['basic','silver','gold'] as const)await client.query('UPDATE antenatal_package_prices SET price_ngn=$2,updated_by=$3,updated_at=now() WHERE tier=$1',[tier,b[tier],req.actor!.id]);await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'antenatal.package_prices_updated','antenatal_package_prices',NULL,$2)`,[req.actor!.id,JSON.stringify(b)]);const prices=await client.query('SELECT tier,price_ngn,updated_at FROM antenatal_package_prices ORDER BY CASE tier WHEN \'basic\' THEN 1 WHEN \'silver\' THEN 2 ELSE 3 END');await client.query('COMMIT');return res.json(prices.rows)}catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}});
+
 router.get('/patients',authenticate,requirePermission('patients:read'),async(req,res)=>{
  const q=String(req.query.q??'').trim().slice(0,100);
- const result=await query(`SELECT p.*,COALESCE(sum(c.amount_ngn),0) AS total_charges FROM patients p LEFT JOIN patient_charges c ON c.patient_id=p.id
- WHERE $1='' OR p.full_name ILIKE '%'||$1||'%' OR p.patient_number ILIKE '%'||$1||'%' OR p.phone ILIKE '%'||$1||'%' GROUP BY p.id ORDER BY p.created_at DESC`,[q]); return res.json(result.rows);
+ const cardType=String(req.query.cardType??'').toLowerCase();if(cardType&&!['regular','family'].includes(cardType))return res.status(400).json({error:'Unknown patient card type'});
+ const familyMatch=`(p.family_member_count>0 OR p.mongo_data->'family'='true'::jsonb OR NULLIF(btrim(COALESCE(p.mongo_data->>'familyid','')),'') IS NOT NULL)`;
+ const result=await query(`SELECT p.id,p.mongo_id,p.patient_number,p.full_name,p.date_of_birth,p.sex,p.phone,p.patient_status,p.created_at,p.family_member_count,
+   ARRAY_REMOVE(ARRAY[
+     CASE WHEN jsonb_array_length(CASE WHEN jsonb_typeof(p.mongo_data->'anteNatalRecords')='array' THEN p.mongo_data->'anteNatalRecords' ELSE '[]'::jsonb END)>0
+       OR NULLIF(btrim(COALESCE(p.mongo_data->>'LMP','')),'') IS NOT NULL
+       OR NULLIF(btrim(COALESCE(p.mongo_data->>'eddDate','')),'') IS NOT NULL THEN 'Antenatal' END,
+     CASE WHEN ${familyMatch} THEN 'Family' END
+   ],NULL) AS card_types,
+   COALESCE(sum(c.amount_ngn),0) AS total_charges FROM patients p LEFT JOIN patient_charges c ON c.patient_id=p.id
+ WHERE ($1='' OR p.full_name ILIKE '%'||$1||'%' OR p.patient_number ILIKE '%'||$1||'%' OR p.phone ILIKE '%'||$1||'%' OR COALESCE(p.mongo_id,'') ILIKE '%'||$1||'%' OR COALESCE(p.mongo_data->>'hop','') ILIKE '%'||$1||'%')
+   AND ($2='' OR ($2='family' AND ${familyMatch}) OR ($2='regular' AND NOT ${familyMatch}))
+ GROUP BY p.id ORDER BY p.created_at DESC`,[q,cardType]); return res.json(result.rows);
+});
+router.get('/patients/:id',authenticate,requirePermission('patients:read'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ const result=await query('SELECT * FROM patients WHERE id=$1',[id.data]);
+ if(!result.rows[0])return res.status(404).json({error:'Patient not found'});return res.json(result.rows[0]);
 });
 router.post('/patients',authenticate,requirePermission('patients:manage'),async(req,res)=>{
  const b=validate(patientSchema,req.body,res);if(!b)return;
- const r=await query(`INSERT INTO patients(patient_number,full_name,date_of_birth,sex,phone) VALUES($1,$2,NULLIF($3,'')::date,$4,$5) RETURNING *`,[b.patientNumber,b.fullName,b.dateOfBirth??'',b.sex,b.phone]);
- await audit(req.actor!.id,'patient.registered','patient',r.rows[0]!.id,{patientNumber:b.patientNumber});return res.status(201).json(r.rows[0]);
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const config=await client.query<{morning_start:string;evening_start:string;morning_amount_ngn:string|null;evening_amount_ngn:string|null}>(`SELECT morning_start::text AS morning_start,evening_start::text AS evening_start,morning_amount_ngn,evening_amount_ngn FROM patient_card_billing_config WHERE singleton_id=1 FOR SHARE`);
+  const settings=config.rows[0];if(!settings||settings.morning_amount_ngn===null||settings.evening_amount_ngn===null){await client.query('ROLLBACK');return res.status(409).json({error:'Super admin must configure both morning and evening patient card fees before registering a new patient'})}
+  const period=await client.query<{card_period:'morning'|'evening'}>(`SELECT CASE
+    WHEN $1::time < $2::time THEN CASE WHEN timezone('Africa/Lagos',now())::time >= $1::time AND timezone('Africa/Lagos',now())::time < $2::time THEN 'morning' ELSE 'evening' END
+    ELSE CASE WHEN timezone('Africa/Lagos',now())::time >= $1::time OR timezone('Africa/Lagos',now())::time < $2::time THEN 'morning' ELSE 'evening' END
+    END AS card_period`,[settings.morning_start,settings.evening_start]);
+  const cardPeriod=period.rows[0]!.card_period;const amount=Number(cardPeriod==='morning'?settings.morning_amount_ngn:settings.evening_amount_ngn);
+  const patient=await client.query(`INSERT INTO patients(patient_number,full_name,date_of_birth,age,age_type,sex,phone,address,religion,next_of_kin,next_of_kin_phone)
+    VALUES(COALESCE(NULLIF($1,''),'REG-'||lpad(nextval('patient_number_seq')::text,6,'0')),$2,NULLIF($3,'')::date,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11) RETURNING *`,[b.patientNumber??'',b.fullName,b.dateOfBirth??'',b.age??null,b.ageType??'',b.sex,b.phone,b.address,b.religion,b.nextOfKin,b.nextOfKinPhone]);
+  const visit=await client.query<{id:string}>(`INSERT INTO patient_visits(patient_id,visit_type,card_period,card_fee_amount_ngn,recorded_by) VALUES($1,'new',$2,$3,$4) RETURNING id`,[patient.rows[0]!.id,cardPeriod,amount,req.actor!.id]);
+  const service=await client.query<{id:string}>(`SELECT id FROM billable_services WHERE name=$1 AND active=true`,[cardPeriod==='morning'?'Morning card':'Evening card']);
+  if(!service.rows[0])throw new Error('Patient card billing services are not configured');
+  const charge=await client.query(`INSERT INTO patient_charges(patient_id,service_id,visit_id,quantity,rate_ngn,amount_ngn,service_start,service_end,notes,recorded_by)
+    VALUES($1,$2,$3,1,$4,$4,now(),now(),$5,$6) RETURNING id`,[patient.rows[0]!.id,service.rows[0].id,visit.rows[0]!.id,amount,`${cardPeriod} patient card fee`,req.actor!.id]);
+  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'patient.registered','patient',$2,$3)`,[req.actor!.id,patient.rows[0]!.id,JSON.stringify({patientNumber:patient.rows[0]!.patient_number,visitId:visit.rows[0]!.id,cardPeriod,cardFeeNgn:amount,chargeId:charge.rows[0]!.id})]);
+  await client.query('COMMIT');return res.status(201).json({patient:patient.rows[0],visitId:visit.rows[0]!.id,cardPeriod,cardFeeNgn:amount});
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+});
+router.post('/patients/family',authenticate,requirePermission('patients:manage'),async(req,res)=>{
+ const b=validate(familyPatientSchema,req.body,res);if(!b)return;
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const result=await client.query<{morning_start:string;evening_start:string;family_morning_amount_ngn:string|null;family_evening_amount_ngn:string|null}>(`SELECT morning_start::text AS morning_start,evening_start::text AS evening_start,family_morning_amount_ngn,family_evening_amount_ngn FROM patient_card_billing_config WHERE singleton_id=1 FOR SHARE`);
+  const settings=result.rows[0];if(!settings||settings.family_morning_amount_ngn===null||settings.family_evening_amount_ngn===null){await client.query('ROLLBACK');return res.status(409).json({error:'Super admin must configure both family morning and evening card fees before registering a family'})}
+  const period=await client.query<{card_period:'morning'|'evening'}>(`SELECT CASE
+    WHEN $1::time < $2::time THEN CASE WHEN timezone('Africa/Lagos',now())::time >= $1::time AND timezone('Africa/Lagos',now())::time < $2::time THEN 'morning' ELSE 'evening' END
+    ELSE CASE WHEN timezone('Africa/Lagos',now())::time >= $1::time OR timezone('Africa/Lagos',now())::time < $2::time THEN 'morning' ELSE 'evening' END
+    END AS card_period`,[settings.morning_start,settings.evening_start]);
+  const cardPeriod=period.rows[0]!.card_period;const amount=Number(cardPeriod==='morning'?settings.family_morning_amount_ngn:settings.family_evening_amount_ngn);
+  const patient=await client.query(`INSERT INTO patients(patient_number,full_name,date_of_birth,age,age_type,sex,phone,address,religion,next_of_kin,next_of_kin_phone,family_member_count,mongo_data)
+    VALUES(COALESCE(NULLIF($1,''),'FAM-'||lpad(nextval('patient_number_seq')::text,6,'0')),$2,NULLIF($3,'')::date,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,$13::jsonb) RETURNING *`,
+    [b.patientNumber??'',b.fullName,b.dateOfBirth??'',b.age??null,b.ageType??'',b.sex,b.phone,b.address,b.religion,b.nextOfKin,b.nextOfKinPhone,b.familyMemberCount,JSON.stringify({family:true,familyMemberCount:b.familyMemberCount})]);
+  const visit=await client.query<{id:string}>(`INSERT INTO patient_visits(patient_id,visit_type,card_period,card_fee_amount_ngn,recorded_by) VALUES($1,'new',$2,$3,$4) RETURNING id`,[patient.rows[0]!.id,cardPeriod,amount,req.actor!.id]);
+  const service=await client.query<{id:string}>(`SELECT id FROM billable_services WHERE name=$1 AND active=true`,[cardPeriod==='morning'?'Family morning card':'Family evening card']);
+  if(!service.rows[0])throw new Error('Family card billing services are not configured');
+  const charge=await client.query(`INSERT INTO patient_charges(patient_id,service_id,visit_id,quantity,rate_ngn,amount_ngn,service_start,service_end,notes,recorded_by)
+    VALUES($1,$2,$3,1,$4,$4,now(),now(),$5,$6) RETURNING id`,[patient.rows[0]!.id,service.rows[0].id,visit.rows[0]!.id,amount,`${cardPeriod} family card fee for ${b.familyMemberCount} members`,req.actor!.id]);
+  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'patient.family_registered','patient',$2,$3)`,[req.actor!.id,patient.rows[0]!.id,JSON.stringify({patientNumber:patient.rows[0]!.patient_number,visitId:visit.rows[0]!.id,cardPeriod,cardFeeNgn:amount,familyMemberCount:b.familyMemberCount,chargeId:charge.rows[0]!.id})]);
+  await client.query('COMMIT');return res.status(201).json({patient:patient.rows[0],visitId:visit.rows[0]!.id,cardPeriod,cardFeeNgn:amount});
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+});
+router.post('/patients/:id/visits/returning',authenticate,requirePermission('patients:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
+ const client=await pool.connect();try{await client.query('BEGIN');const patient=await client.query('SELECT id FROM patients WHERE id=$1 FOR UPDATE',[id.data]);if(!patient.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Patient not found'})}
+  const visit=await client.query(`INSERT INTO patient_visits(patient_id,visit_type,card_period,card_fee_amount_ngn,recorded_by) VALUES($1,'returning',NULL,0,$2) RETURNING id,created_at`,[id.data,req.actor!.id]);
+  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'patient.returning_noted','patient',$2,$3)`,[req.actor!.id,id.data,JSON.stringify({visitId:visit.rows[0]!.id,billed:false})]);await client.query('COMMIT');return res.status(201).json({visit:visit.rows[0],billed:false});
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
 });
 router.get('/patients/:id/charges',authenticate,requirePermission('patients:read'),async(req,res)=>{
  const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});
- const [patient,charges,services]=await Promise.all([query('SELECT * FROM patients WHERE id=$1',[id.data]),query(`SELECT c.*,s.name AS service_name,s.billing_unit FROM patient_charges c JOIN billable_services s ON s.id=c.service_id WHERE c.patient_id=$1 ORDER BY c.created_at DESC`,[id.data]),query('SELECT * FROM billable_services WHERE active=true ORDER BY name')]);
- if(!patient.rows[0])return res.status(404).json({error:'Patient not found'});return res.json({patient:patient.rows[0],charges:charges.rows,services:services.rows});
+ const [patient,charges,services,visits]=await Promise.all([query('SELECT * FROM patients WHERE id=$1',[id.data]),query(`SELECT c.*,s.name AS service_name,s.billing_unit FROM patient_charges c JOIN billable_services s ON s.id=c.service_id WHERE c.patient_id=$1 ORDER BY c.created_at DESC`,[id.data]),query('SELECT * FROM billable_services WHERE active=true ORDER BY name'),query(`SELECT v.*,s.full_name AS recorded_by FROM patient_visits v LEFT JOIN staff s ON s.id=v.recorded_by WHERE v.patient_id=$1 ORDER BY v.created_at DESC LIMIT 100`,[id.data])]);
+ if(!patient.rows[0])return res.status(404).json({error:'Patient not found'});return res.json({patient:patient.rows[0],charges:charges.rows,services:services.rows,visits:visits.rows});
 });
 router.post('/patients/:id/charges',authenticate,requirePermission('patients:manage'),async(req,res)=>{
  const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid patient id'});const b=validate(chargeSchema.omit({patientId:true}),{...req.body,patientId:id.data},res);if(!b)return;
+ const selectedService=await query('SELECT name FROM billable_services WHERE id=$1 AND active=true',[b.serviceId]);
+ if(!selectedService.rows[0])return res.status(404).json({error:'Billable service not found'});
+ if(['Morning card','Evening card'].includes(selectedService.rows[0].name))return res.status(409).json({error:'Morning and evening card fees are charged only for new patient registration'});
  const r=await query(`INSERT INTO patient_charges(patient_id,service_id,quantity,rate_ngn,amount_ngn,service_start,service_end,notes,recorded_by)
  SELECT $1,s.id,$2,s.rate_ngn,round($2*s.rate_ngn,2),$3::timestamptz,$4::timestamptz,$5,$6 FROM billable_services s WHERE s.id=$7 AND s.active=true RETURNING *`,[id.data,b.quantity,b.serviceStart??null,b.serviceEnd??null,b.notes,req.actor!.id,b.serviceId]);
  if(!r.rows[0])return res.status(404).json({error:'Billable service not found'});await audit(req.actor!.id,'patient.charge_added','patient',id.data,{serviceId:b.serviceId,quantity:b.quantity,amount:r.rows[0].amount_ngn});return res.status(201).json(r.rows[0]);
@@ -236,6 +446,11 @@ router.post('/billable-services',authenticate,requirePermission('patients:manage
 router.get('/admin/staff', authenticate, requirePermission('staff:read'), async (_req, res) => {
   const result = await query(
     `SELECT s.id, s.full_name AS "fullName", s.active,
+       s.department, s.date_of_birth AS "dateOfBirth", s.phone_number AS "phoneNumber",
+       s.email, s.state_of_origin AS "stateOfOrigin", s.lga, s.nationality,
+       s.qualification, s.next_of_kin_name AS "nextOfKinName", s.next_of_kin_phone AS "nextOfKinPhone",
+       s.job_title AS "jobTitle", s.mongo_id AS "mongoId",
+       s.home_address AS "homeAddress", s.referee_guarantor AS "refereeGuarantor", s.photo_data_url AS "photoDataUrl",
        s.must_change_passkey AS "mustChangePasskey",
        COALESCE(array_agg(DISTINCT r.name) FILTER (WHERE r.id IS NOT NULL), '{}') AS roles
      FROM staff s LEFT JOIN staff_roles sr ON sr.staff_id = s.id
@@ -247,21 +462,39 @@ router.get('/admin/staff', authenticate, requirePermission('staff:read'), async 
 router.post('/admin/staff', authenticate, requirePermission('staff:create'), async (req, res) => {
   const body = validate(createStaffSchema, req.body, res);
   if (!body) return;
+  const roleId = body.roleId || null;
+  if (roleId && !req.actor!.permissions.includes('*') && !req.actor!.permissions.includes('roles:manage')) {
+    return res.status(403).json({ error: 'Only the super admin can assign a role while creating a staff account' });
+  }
+  const role = roleId ? await query<{id:string;name:string}>('SELECT id,name FROM roles WHERE id=$1',[roleId]) : null;
+  if (roleId && !role?.rows[0]) return res.status(404).json({error:'Role not found'});
   const id = crypto.randomUUID();
-  const passkey = generatePasskey();
+  const passkey = body.passkey;
+  const lookup = lookupPasskey(passkey);
+  const duplicate = await query('SELECT id FROM staff WHERE passkey_lookup = $1', [lookup]);
+  if (duplicate.rows[0]) return res.status(409).json({ error: 'That passkey is already assigned to a staff member. Choose a different one.' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await client.query(
-      `INSERT INTO staff (id, full_name, passkey_lookup, passkey_hash, active, must_change_passkey)
-       VALUES ($1, $2, $3, $4, true, true)`,
-      [id, body.fullName, passkey.lookup, await hashPasskey(passkey.value)],
+      `INSERT INTO staff (id, full_name, passkey_lookup, passkey_hash, active, must_change_passkey,
+         department, date_of_birth, phone_number, email, state_of_origin, lga, nationality, qualification,
+         next_of_kin_name, next_of_kin_phone, home_address, referee_guarantor, photo_data_url)
+       VALUES ($1, $2, $3, $4, true, false, $5, NULLIF($6, '')::date, $7, NULLIF($8, ''), $9, $10, $11, $12, $13, $14, $15, $16, NULLIF($17, ''))`,
+      [id, body.fullName, lookup, await hashPasskey(passkey), body.department, body.dateOfBirth ?? '', body.phoneNumber,
+        body.email, body.stateOfOrigin, body.lga, body.nationality, body.qualification, body.nextOfKinName,
+        body.nextOfKinPhone, body.homeAddress, body.refereeGuarantor, body.photoDataUrl],
     );
-    await client.query('INSERT INTO audit_events (actor_id, event_type, target_type, target_id) VALUES ($1, $2, $3, $4)',
-      [req.actor!.id, 'staff.created', 'staff', id]);
+    if(roleId)await client.query('INSERT INTO staff_roles(staff_id,role_id) VALUES($1,$2)',[id,roleId]);
+    await client.query('INSERT INTO audit_events (actor_id, event_type, target_type, target_id,details) VALUES ($1, $2, $3, $4,$5)',
+      [req.actor!.id, 'staff.created', 'staff', id,JSON.stringify({roleId,roleName:role?.rows[0]?.name??null})]);
     await client.query('COMMIT');
-  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
-  return res.status(201).json({ id, fullName: body.fullName, active: true, roles: [], mustChangePasskey: true, passkey: passkey.value });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if ((error as { code?: string }).code === '23505') return res.status(409).json({ error: 'That passkey is already assigned to a staff member. Choose a different one.' });
+    throw error;
+  } finally { client.release(); }
+  return res.status(201).json({ id, fullName: body.fullName, active: true, roles: role?.rows[0]?[role.rows[0].name]:[], mustChangePasskey: false });
 });
 
 router.post('/admin/staff/:id/reset-passkey', authenticate, requirePermission('staff:update'), async (req, res) => {
@@ -274,6 +507,19 @@ router.post('/admin/staff/:id/reset-passkey', authenticate, requirePermission('s
   await savePasskeyChange(params.data, passkey.lookup, await hashPasskey(passkey.value), !resetIsSelf, req.actor!.id, 'staff.passkey_reset');
   if (resetIsSelf) issueSession(res, req.actor!.id, passkey.lookup);
   return res.json({ passkey: passkey.value });
+});
+
+router.put('/admin/staff/:id/passkey', authenticate, requirePermission('staff:update'), async (req, res) => {
+  const params = idSchema.safeParse(req.params.id);
+  const body = validate(changeOwnPasskeySchema, req.body, res);
+  if (!params.success) return res.status(400).json({ error: 'Invalid staff ID' });
+  if (!body) return;
+  const lookup = lookupPasskey(body.passkey);
+  const duplicate = await query('SELECT id FROM staff WHERE passkey_lookup=$1 AND id<>$2', [lookup, params.data]);
+  if (duplicate.rowCount) return res.status(409).json({ error: 'That passkey is already assigned to another staff member. Choose a different one.' });
+  await savePasskeyChange(params.data, lookup, await hashPasskey(body.passkey), false, req.actor!.id, 'staff.passkey_changed_by_admin');
+  if (params.data === req.actor!.id) issueSession(res, req.actor!.id, lookup);
+  return res.json({ ok: true });
 });
 
 router.patch('/admin/staff/:id', authenticate, requirePermission('staff:update'), async (req, res) => {
@@ -544,6 +790,7 @@ router.patch('/drugs/:id',authenticate,requirePermission('drugs:manage'),async(r
   await client.query(`UPDATE drug_catalog SET name=$2,generic_name=$3,strength=$4,dosage_form=$5,manufacturer=$6,low_stock_threshold=$7,expiry_warning_days=$8,updated_at=now() WHERE id=$1`,
    [id.data,b.name,b.genericName,b.strength,b.dosageForm,b.manufacturer,b.lowStockThreshold,b.expiryWarningDays]);
   await client.query(`UPDATE drug_batches SET batch_number=$2,quantity=$3,received_unit_id=$4,base_quantity=$5,remaining_quantity=$6,
+   depleted_at=CASE WHEN $6::numeric=0 AND remaining_quantity>0 THEN now() WHEN $6::numeric>0 THEN NULL ELSE depleted_at END,
    expiry_date=$7,purchase_cost_per_base=$8,sale_price_per_base=$9 WHERE id=$1`,
    [b.batchId,b.batchNumber,receivedQuantity,unit.rows[0].id,baseQuantity,remainingQuantity,b.expiryDate,b.purchaseCostPerReceivedUnit/factor,b.salePricePerReceivedUnit/factor]);
   const difference=remainingQuantity-Number(batch.remaining_quantity);
@@ -657,8 +904,52 @@ router.get('/drugs/audit', authenticate, requirePermission('drugs:read'), async 
   });
 });
 
+router.get('/drugs/:id/history',authenticate,requireAnyPermission(['drug_history:read','drug_history:manage']),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid drug id'});
+ const drug=await query('SELECT id,name,generic_name,strength,base_unit FROM drug_catalog WHERE id=$1',[id.data]);
+ if(!drug.rows[0])return res.status(404).json({error:'Drug not found'});
+ const [batches,prescriptions,movements]=await Promise.all([
+  query(`SELECT b.id AS batch_id,b.batch_number,b.quantity AS received_quantity,b.remaining_quantity,b.expiry_date::text AS expiry_date,
+    b.depleted_at,CASE WHEN b.expiry_date IS NULL THEN 'unknown' WHEN b.expiry_date<CURRENT_DATE THEN 'expired' ELSE 'in_date' END AS expiry_status,
+    s.full_name AS received_by
+    FROM drug_batches b LEFT JOIN staff s ON s.id=b.created_by WHERE b.drug_id=$1 AND NOT b.is_demo ORDER BY b.created_at DESC`,[id.data]),
+  query(`SELECT p.id,p.patient_name,p.prescribed_quantity,p.prescribed_unit,p.quantity_base,p.dose,p.frequency,p.duration,p.notes,p.status,p.prescribed_at,
+    s.full_name AS prescribed_by,COALESCE(sum(m.quantity_base) FILTER(WHERE m.movement_type='sale'),0) AS dispensed_quantity_base
+    FROM drug_prescriptions p JOIN staff s ON s.id=p.prescribed_by
+    LEFT JOIN drug_stock_movements m ON m.prescription_id=p.id
+    WHERE p.drug_id=$1 GROUP BY p.id,s.full_name ORDER BY p.prescribed_at DESC`,[id.data]),
+  query(`SELECT m.id,m.batch_id,b.batch_number,m.movement_type,m.quantity_base,m.patient_name,m.prescription_id,m.notes,m.occurred_at,
+    s.full_name AS recorded_by,p.patient_name AS prescription_patient,ps.full_name AS prescribed_by
+    FROM drug_stock_movements m JOIN drug_batches b ON b.id=m.batch_id LEFT JOIN staff s ON s.id=m.actor_id
+    LEFT JOIN drug_prescriptions p ON p.id=m.prescription_id LEFT JOIN staff ps ON ps.id=p.prescribed_by
+    WHERE m.drug_id=$1 AND NOT m.is_demo ORDER BY m.occurred_at DESC LIMIT 500`,[id.data]),
+ ]);
+ return res.json({drug:drug.rows[0],batches:batches.rows,prescriptions:prescriptions.rows,movements:movements.rows});
+});
+
+router.post('/drugs/:id/prescriptions',authenticate,requirePermission('drug_history:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid drug id'});
+ const b=validate(drugPrescriptionSchema,req.body,res);if(!b)return;
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const drug=await client.query('SELECT id FROM drug_catalog WHERE id=$1 FOR SHARE',[id.data]);
+  if(!drug.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Drug not found'})}
+  const unit=await client.query<{id:string;factor_to_base:string}>('SELECT id,factor_to_base FROM drug_units WHERE drug_id=$1 AND lower(unit_name)=lower($2)',[id.data,b.unitName]);
+  if(!unit.rows[0]){await client.query('ROLLBACK');return res.status(400).json({error:'Select a measurement unit defined for this drug'})}
+  if(b.patientId){const patient=await client.query('SELECT id FROM patients WHERE id=$1',[b.patientId]);if(!patient.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Patient not found'})}}
+  const quantityBase=b.quantity*Number(unit.rows[0].factor_to_base);
+  const saved=await client.query<{id:string}>(`INSERT INTO drug_prescriptions(drug_id,patient_id,patient_name,prescribed_by,prescribed_quantity,prescribed_unit,quantity_base,dose,frequency,duration,notes)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+    [id.data,b.patientId??null,b.patientName,req.actor!.id,b.quantity,b.unitName,quantityBase,b.dose,b.frequency,b.duration,b.notes]);
+  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'drug.prescribed','drug_prescription',$2,$3)`,
+    [req.actor!.id,saved.rows[0]!.id,JSON.stringify({drugId:id.data,patientName:b.patientName,quantity:b.quantity,unit:b.unitName,dose:b.dose,frequency:b.frequency,duration:b.duration})]);
+  await client.query('COMMIT');return res.status(201).json({id:saved.rows[0]!.id});
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+});
+
 router.post('/drugs/sales', authenticate, requirePermission('drugs:manage'), async (req, res) => {
-  const body = validate(batchMovementSchema, req.body, res);
+  const body = validate(drugSaleSchema, req.body, res);
   if (!body) return;
   const client = await pool.connect();
   try {
@@ -676,6 +967,19 @@ router.post('/drugs/sales', authenticate, requirePermission('drugs:manage'), asy
     if (batch.expiry_date < new Date().toISOString().slice(0, 10)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'Expired stock cannot be sold' }); }
     const quantityBase = body.quantity * Number(batch.factor_to_base);
     if (quantityBase > Number(batch.remaining_quantity)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'Sale quantity exceeds the amount left in this batch' }); }
+    let prescriptionId:string|null=body.prescriptionId??null;
+    let patientName=body.patientName;
+    if(prescriptionId){
+      if(!req.actor!.permissions.includes('*')&&!req.actor!.permissions.some(code=>code==='drug_history:read'||code==='drug_history:manage')){await client.query('ROLLBACK');return res.status(403).json({error:'Permission denied to view or link prescriptions'})}
+      const prescription=await client.query<{id:string;patient_name:string;quantity_base:string;status:string}>(
+        'SELECT id,patient_name,quantity_base,status FROM drug_prescriptions WHERE id=$1 AND drug_id=$2 FOR UPDATE',[prescriptionId,batch.drug_id]);
+      if(!prescription.rows[0]){await client.query('ROLLBACK');return res.status(404).json({error:'Prescription not found for this drug'})}
+      if(prescription.rows[0].status!=='active'){await client.query('ROLLBACK');return res.status(409).json({error:'This prescription is not active'})}
+      const dispensed=await client.query<{quantity:string}>('SELECT COALESCE(sum(quantity_base),0) AS quantity FROM drug_stock_movements WHERE prescription_id=$1 AND movement_type=\'sale\'',[prescriptionId]);
+      const remainingOnPrescription=Number(prescription.rows[0].quantity_base)-Number(dispensed.rows[0]?.quantity??0);
+      if(quantityBase>remainingOnPrescription+0.000001){await client.query('ROLLBACK');return res.status(409).json({error:'Dispense quantity exceeds the unfilled prescription quantity'})}
+      patientName=prescription.rows[0].patient_name;
+    }
     const amounts = await client.query<{ cost: string; revenue: string; profit: string }>(
       `SELECT round($1::numeric*$2::numeric,2)::text AS cost,
           round($1::numeric*$3::numeric,2)::text AS revenue,
@@ -683,14 +987,19 @@ router.post('/drugs/sales', authenticate, requirePermission('drugs:manage'), asy
       [quantityBase, batch.purchase_cost_per_base, batch.sale_price_per_base],
     );
     const value = amounts.rows[0]!;
-    await client.query('UPDATE drug_batches SET remaining_quantity=remaining_quantity-$1 WHERE id=$2', [quantityBase, body.batchId]);
+    await client.query(`UPDATE drug_batches SET remaining_quantity=remaining_quantity-$1,
+      depleted_at=CASE WHEN remaining_quantity-$1<=0 THEN COALESCE(depleted_at,now()) ELSE depleted_at END WHERE id=$2`, [quantityBase, body.batchId]);
     await client.query(`INSERT INTO drug_stock_movements
-        (drug_id,batch_id,actor_id,movement_type,quantity_base,cost_amount,revenue_amount,profit_loss,currency_code,notes)
-      VALUES ($1,$2,$3,'sale',$4,$5,$6,$7,'NGN',$8)`,
-    [batch.drug_id, body.batchId, req.actor!.id, quantityBase, value.cost, value.revenue, value.profit, body.notes]);
+        (drug_id,batch_id,actor_id,movement_type,quantity_base,cost_amount,revenue_amount,profit_loss,currency_code,notes,patient_name,prescription_id)
+      VALUES ($1,$2,$3,'sale',$4,$5,$6,$7,'NGN',$8,$9,$10)`,
+    [batch.drug_id, body.batchId, req.actor!.id, quantityBase, value.cost, value.revenue, value.profit, body.notes, patientName, prescriptionId]);
+    if(prescriptionId){
+      const dispensed=await client.query<{quantity:string}>('SELECT sum(quantity_base) AS quantity FROM drug_stock_movements WHERE prescription_id=$1 AND movement_type=\'sale\'',[prescriptionId]);
+      await client.query(`UPDATE drug_prescriptions SET status=CASE WHEN $2::numeric>=quantity_base-0.000001 THEN 'completed' ELSE status END,updated_at=now() WHERE id=$1`,[prescriptionId,dispensed.rows[0]?.quantity??0]);
+    }
     await client.query(`INSERT INTO audit_events (actor_id,event_type,target_type,target_id,details)
       VALUES ($1,'drug.sale_recorded','drug_batch',$2,$3)`,
-    [req.actor!.id, body.batchId, JSON.stringify({ drug: batch.drug_name, batchNumber: batch.batch_number, quantity: body.quantity, unit: body.unitName, revenue: value.revenue, profit: value.profit, currency: 'NGN' })]);
+    [req.actor!.id, body.batchId, JSON.stringify({ drug: batch.drug_name, batchNumber: batch.batch_number, quantity: body.quantity, unit: body.unitName, patientName, prescriptionId, revenue: value.revenue, profit: value.profit, currency: 'NGN' })]);
     await client.query('COMMIT');
     return res.status(201).json({ cost: value.cost, revenue: value.revenue, profit: value.profit, currency: 'NGN' });
   } catch (error) { await client.query('ROLLBACK'); throw error; }
@@ -716,7 +1025,8 @@ router.post('/drugs/writeoffs', authenticate, requirePermission('drugs:manage'),
     const quantityBase = body.quantity * Number(batch.factor_to_base);
     if (quantityBase > Number(batch.remaining_quantity)) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'Write-off quantity exceeds the amount left in this batch' }); }
     const loss = await client.query<{ amount: string }>('SELECT round($1::numeric*$2::numeric,2)::text AS amount', [quantityBase, batch.purchase_cost_per_base]);
-    await client.query('UPDATE drug_batches SET remaining_quantity=remaining_quantity-$1 WHERE id=$2', [quantityBase, body.batchId]);
+    await client.query(`UPDATE drug_batches SET remaining_quantity=remaining_quantity-$1,
+      depleted_at=CASE WHEN remaining_quantity-$1<=0 THEN COALESCE(depleted_at,now()) ELSE depleted_at END WHERE id=$2`, [quantityBase, body.batchId]);
     await client.query(`INSERT INTO drug_stock_movements
         (drug_id,batch_id,actor_id,movement_type,quantity_base,cost_amount,profit_loss,currency_code,notes)
       VALUES ($1,$2,$3,$4,$5,$6,-$6,'NGN',$7)`,
@@ -893,6 +1203,24 @@ router.post('/consumables/adjustments', authenticate, requirePermission('consuma
     return res.status(201).json({message:body.movementType==='issued'?'Consumables issued':'Damaged stock recorded'});
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
+});
+
+router.get('/consumables/:id/history', authenticate, requirePermission('consumables:read'), async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return res.status(400).json({ error: 'Invalid consumable ID' });
+  const item = await query(`SELECT c.id,c.name,c.description,c.base_unit,c.low_stock_threshold,
+      COALESCE(sum(b.remaining_quantity),0) AS quantity_on_hand
+    FROM consumable_catalog c LEFT JOIN consumable_batches b ON b.consumable_id=c.id
+    WHERE c.id=$1 GROUP BY c.id`, [id.data]);
+  if (!item.rows[0]) return res.status(404).json({ error: 'Consumable not found' });
+  const movements = await query(`SELECT m.id,m.batch_id,b.batch_number,m.movement_type,m.quantity_base,
+      m.notes,m.occurred_at,s.full_name AS recorded_by,
+      sum(CASE WHEN m.movement_type IN ('received','adjusted_in') THEN m.quantity_base ELSE -m.quantity_base END)
+        OVER (PARTITION BY m.batch_id ORDER BY m.occurred_at,m.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS batch_balance_after
+    FROM consumable_stock_movements m JOIN consumable_batches b ON b.id=m.batch_id
+    LEFT JOIN staff s ON s.id=m.actor_id WHERE m.consumable_id=$1
+    ORDER BY m.occurred_at DESC,m.id DESC LIMIT 500`, [id.data]);
+  return res.json({ consumable:item.rows[0], movements:movements.rows });
 });
 
 router.get('/consumables/audit', authenticate, requirePermission('consumables:read'), async (req, res) => {
