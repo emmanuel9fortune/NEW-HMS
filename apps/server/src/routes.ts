@@ -820,12 +820,26 @@ router.get('/admin/staff', authenticate, requirePermission('staff:read'), async 
        s.email, s.state_of_origin AS "stateOfOrigin", s.lga, s.nationality,
        s.qualification, s.next_of_kin_name AS "nextOfKinName", s.next_of_kin_phone AS "nextOfKinPhone",
        s.job_title AS "jobTitle", s.mongo_id AS "mongoId",
-       s.home_address AS "homeAddress", s.referee_guarantor AS "refereeGuarantor", s.photo_data_url AS "photoDataUrl",
+       s.home_address AS "homeAddress", s.referee_guarantor AS "refereeGuarantor",
+       COALESCE(NULLIF(s.photo_data_url,''),CASE WHEN s.mongo_source_data->>'photo' ~* '^(img|staff)_[a-z0-9_-]+\.(jpg|jpeg|png|webp)$' THEN '/api/media/staffs/'||(s.mongo_source_data->>'photo') ELSE NULL END) AS "photoDataUrl",
        s.must_change_passkey AS "mustChangePasskey",
        COALESCE(array_agg(DISTINCT r.name) FILTER (WHERE r.id IS NOT NULL), '{}') AS roles
      FROM staff s LEFT JOIN staff_roles sr ON sr.staff_id = s.id
      LEFT JOIN roles r ON r.id = sr.role_id GROUP BY s.id ORDER BY s.full_name`,
   );
+  return res.json(result.rows);
+});
+
+router.get('/admin/staff/:id/activity', authenticate, requirePermission('audit:read'), async (req, res) => {
+  const params=idSchema.safeParse(req.params.id);
+  if(!params.success)return res.status(400).json({error:'Invalid staff ID'});
+  const target=await query<{id:string}>('SELECT id FROM staff WHERE id=$1',[params.data]);
+  if(!target.rows[0])return res.status(404).json({error:'Staff account not found'});
+  const result=await query(`SELECT a.id,a.event_type,a.target_type,a.target_id,a.details,a.created_at,
+    COALESCE(actor.full_name,'Former staff member') AS actor_name,COALESCE(target.full_name,'') AS subject_staff_name
+    FROM audit_events a LEFT JOIN staff actor ON actor.id=a.actor_id
+    LEFT JOIN staff target ON a.target_type='staff' AND target.id::text=a.target_id
+    WHERE a.actor_id=$1 ORDER BY a.created_at DESC,a.id DESC`,[params.data]);
   return res.json(result.rows);
 });
 
