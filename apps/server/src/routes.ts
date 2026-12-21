@@ -13,8 +13,23 @@ import { pool, query } from './db.js';
 import { permissionCatalog } from './permissions.js';
 import { generatePasskey, hashPasskey, lookupPasskey } from './passkeys.js';
 import { issueSession } from './sessions.js';
+import { isStoredMediaUrl, persistImageDataUrl, storedMediaPath } from './media-storage.js';
 
 export const router = Router();
+router.get('/media/:folder/:filename',authenticate,async(req,res)=>{
+ const folder=req.params.folder;
+ if(folder!=='scans'&&folder!=='staffs')return res.status(404).json({error:'Media file not found'});
+ const allowed=folder==='staffs'
+  ?req.actor!.permissions.includes('*')||req.actor!.permissions.includes('staff:read')
+  :req.actor!.permissions.includes('*')||req.actor!.permissions.includes('patients:read')||req.actor!.permissions.includes('investigations:process')||req.actor!.permissions.includes('investigations:results:manage');
+ if(!allowed)return res.status(403).json({error:'Permission denied'});
+ const filePath=storedMediaPath(folder,String(req.params.filename??''));
+ if(!filePath)return res.status(404).json({error:'Media file not found'});
+ return res.sendFile(filePath,{headers:{'Cache-Control':'private, max-age=3600'}},error=>{
+  const status=(error as (Error&{statusCode?:number})|undefined)?.statusCode;
+  if(error&&!res.headersSent)res.status(status===404?404:500).json({error:status===404?'Media file not found':'Could not read media file'});
+ });
+});
 const loginLimiter = rateLimit({ windowMs: 10 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false });
 const passkeySchema = z.string().trim().min(4, 'Passkeys must be at least 4 characters').regex(/^[A-Za-z0-9_-]+$/, 'Use only letters, numbers, underscores, or hyphens');
 const loginSchema = z.object({ passkey: passkeySchema });
@@ -43,7 +58,7 @@ const roleSchema = z.object({
   permissionCodes: z.array(z.string()).default([]),
 });
 const permissionSchema = z.object({ permissionCodes: z.array(z.string()) });
-const staffUpdateSchema = z.object({ fullName: z.string().trim().min(1).max(160).optional(), active: z.boolean().optional() });
+const staffUpdateSchema = z.object({ fullName: z.string().trim().min(1).max(160).optional(), active: z.boolean().optional(), department:z.string().max(120).optional(), dateOfBirth:z.string().max(40).optional(), phoneNumber:z.string().max(40).optional(), email:z.string().email().max(240).or(z.literal('')).optional(), stateOfOrigin:z.string().max(120).optional(), lga:z.string().max(120).optional(), nationality:z.string().max(120).optional(), qualification:z.string().max(240).optional(), nextOfKinName:z.string().max(160).optional(), nextOfKinPhone:z.string().max(40).optional(), jobTitle:z.string().max(160).optional(), homeAddress:z.string().max(2000).optional(), refereeGuarantor:z.string().max(240).optional(), photoDataUrl:z.string().max(700000).optional() });
 const idSchema = z.string().uuid();
 const additionalDrugUnitSchema = z.object({
   name: z.string().trim().min(1).max(32),
@@ -134,7 +149,7 @@ const patientChartEntrySchema=z.object({section:z.enum(['vitals','lab_results','
 const patientInvestigationRequestSchema=z.object({catalogItemIds:z.array(z.string().uuid()).min(1).max(20).optional(),catalogItemId:z.string().uuid().optional(),clinicalNotes:z.string().trim().max(5000).default(''),requestKey:z.string().uuid().optional()}).refine(value=>(value.catalogItemIds?.length??0)>0||Boolean(value.catalogItemId),{path:['catalogItemIds'],message:'Choose at least one test or scan'});
 const investigationPaymentSchema=z.object({paymentMethod:z.string().trim().min(2).max(40),reference:z.string().trim().max(120).default('')});
 const investigationTemplateSchema=z.object({name:z.string().trim().min(2).max(160),itemType:z.enum(['test','scan']),fields:z.array(z.record(z.unknown())).max(100).default([]),reportHtml:z.string().max(30000).default('')});
-const investigationResultSchema=z.object({source:z.enum(['local','mongodb']).default('local'),resultText:z.string().max(30000).default(''),resultFields:z.record(z.unknown()).default({}),attachments:z.array(z.object({name:z.string().trim().min(1).max(180),mimeType:z.enum(['image/jpeg','image/png','image/webp','application/pdf']),dataUrl:z.string().startsWith('data:')})).max(6).default([])});
+const investigationResultSchema=z.object({source:z.enum(['local','mongodb']).default('local'),resultText:z.string().max(30000).default(''),resultFields:z.record(z.unknown()).default({}),attachments:z.array(z.object({name:z.string().trim().min(1).max(180),mimeType:z.enum(['image/jpeg','image/png','image/webp','application/pdf']),dataUrl:z.string().max(12_000_000).refine(value=>value.startsWith('data:')||isStoredMediaUrl(value,'scans'),'Invalid media reference')})).max(6).default([])});
 const investigationSourceSchema=z.enum(['local','mongodb']);
 function investigationId(source:string,value:unknown){return source==='local'?idSchema.safeParse(value):z.string().regex(/^[a-f0-9]{24}$/i).safeParse(value)}
 function sanitizeResultHtml(value:string){
@@ -425,10 +440,11 @@ router.post('/investigation-requests/:id/start',authenticate,requirePermission('
 router.delete('/investigation-requests/:source/:id',authenticate,requirePermission('patients:manage'),async(req,res)=>{const source=investigationSourceSchema.safeParse(req.params.source);if(!source.success)return res.status(400).json({error:'Invalid request source'});const id=investigationId(source.data,req.params.id);if(!id.success)return res.status(400).json({error:'Invalid request id'});const table=source.data==='local'?'patient_investigation_requests':'mongo_patient_requests';const key=source.data==='local'?'id':'source_key';const deleted=await query(`DELETE FROM ${table} WHERE ${key}=$1 RETURNING ${key}`,[id.data]);if(!deleted.rows[0])return res.status(404).json({error:'Investigation request not found'});await audit(req.actor!.id,'patient.investigation_request_deleted','investigation_request',id.data,{source});return res.json({ok:true})});
 router.put('/investigation-requests/:id/results',authenticate,requirePermission('investigations:results:manage'),async(req,res)=>{
  const b=validate(investigationResultSchema,req.body,res);if(!b)return;if(b.source!=='local')return res.status(403).json({error:'Imported history is read-only'});const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid investigation request'});
- const resultText=sanitizeResultHtml(b.resultText??'');const attachments=b.attachments??[];if(attachments.some(file=>!file.dataUrl.startsWith(`data:${file.mimeType};base64,`)))return res.status(400).json({error:'Invalid attachment data'});
+ const resultText=sanitizeResultHtml(b.resultText??'');let attachments=b.attachments??[];if(attachments.some(file=>!file.dataUrl.startsWith(`data:${file.mimeType};base64,`)&&!(file.mimeType.startsWith('image/')&&isStoredMediaUrl(file.dataUrl,'scans'))))return res.status(400).json({error:'Invalid attachment data'});
   if(!resultText.replace(/<[^>]*>/g,'').replace(/&nbsp;/gi,' ').trim()&&attachments.length===0&&Object.keys(b.resultFields??{}).length===0)return res.status(400).json({error:'Enter or attach a result'});
  if(attachments.reduce((total,file)=>total+file.dataUrl.length,0)>8_000_000)return res.status(413).json({error:'Attachments must total 6 MB or less'});
  const client=await pool.connect();try{await client.query('BEGIN');const locked=await client.query(`SELECT id,item_type,status,payment_status,result_text,result_fields,result_attachments FROM patient_investigation_requests WHERE id=$1 FOR UPDATE`,[id.data]);const previous=locked.rows[0];if(!previous){await client.query('ROLLBACK');return res.status(404).json({error:'Investigation request not found'})}if(previous.payment_status!=='paid'||!['in_progress','ready'].includes(previous.status)){await client.query('ROLLBACK');return res.status(409).json({error:'Start a paid request before entering its result'})}if(previous.item_type==='scan'&&!attachments.some(file=>file.mimeType.startsWith('image/'))){await client.query('ROLLBACK');return res.status(400).json({error:'Upload at least one scan image before saving the result'})}
+  if(previous.item_type==='scan')attachments=await Promise.all(attachments.map(async file=>file.mimeType.startsWith('image/')&&file.dataUrl.startsWith('data:')?{...file,dataUrl:await persistImageDataUrl(file.dataUrl,'scans')}:file));
   const version=await client.query(`SELECT COALESCE(max(version_number),0)+1 AS next FROM investigation_result_versions WHERE request_id=$1`,[id.data]);const changeType=previous.status==='ready'?'edited':'draft_saved';await client.query(`INSERT INTO investigation_result_versions(request_id,version_number,result_text,result_fields,result_attachments,changed_by,change_type) VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7)`,[id.data,version.rows[0]!.next,resultText,JSON.stringify(b.resultFields),JSON.stringify(attachments),req.actor!.id,changeType]);
   const saved=await client.query(`UPDATE patient_investigation_requests SET result_text=$2,result_fields=$3::jsonb,result_attachments=$4::jsonb,result_uploaded_by=$5,result_uploaded_at=now(),updated_at=now() WHERE id=$1 RETURNING id,status,result_text,result_fields,result_attachments,result_uploaded_at`,[id.data,resultText,JSON.stringify(b.resultFields),JSON.stringify(attachments),req.actor!.id]);await client.query('COMMIT');await audit(req.actor!.id,'investigation.result_saved','investigation_request',id.data,{version:version.rows[0]!.next,changeType});return res.json(saved.rows[0]);
  }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
@@ -824,6 +840,7 @@ router.post('/admin/staff', authenticate, requirePermission('staff:create'), asy
   if (roleId && !role?.rows[0]) return res.status(404).json({error:'Role not found'});
   const id = crypto.randomUUID();
   const passkey = body.passkey;
+  const photoDataUrl = body.photoDataUrl ? await persistImageDataUrl(body.photoDataUrl, 'staffs') : '';
   const lookup = lookupPasskey(passkey);
   const duplicate = await query('SELECT id FROM staff WHERE passkey_lookup = $1', [lookup]);
   if (duplicate.rows[0]) return res.status(409).json({ error: 'That passkey is already assigned to a staff member. Choose a different one.' });
@@ -837,7 +854,7 @@ router.post('/admin/staff', authenticate, requirePermission('staff:create'), asy
        VALUES ($1, $2, $3, $4, true, false, $5, NULLIF($6, '')::date, $7, NULLIF($8, ''), $9, $10, $11, $12, $13, $14, $15, $16, NULLIF($17, ''))`,
       [id, body.fullName, lookup, await hashPasskey(passkey), body.department, body.dateOfBirth ?? '', body.phoneNumber,
         body.email, body.stateOfOrigin, body.lga, body.nationality, body.qualification, body.nextOfKinName,
-        body.nextOfKinPhone, body.homeAddress, body.refereeGuarantor, body.photoDataUrl],
+        body.nextOfKinPhone, body.homeAddress, body.refereeGuarantor, photoDataUrl],
     );
     if(roleId)await client.query('INSERT INTO staff_roles(staff_id,role_id) VALUES($1,$2)',[id,roleId]);
     await client.query('INSERT INTO audit_events (actor_id, event_type, target_type, target_id,details) VALUES ($1, $2, $3, $4,$5)',
@@ -848,7 +865,7 @@ router.post('/admin/staff', authenticate, requirePermission('staff:create'), asy
     if ((error as { code?: string }).code === '23505') return res.status(409).json({ error: 'That passkey is already assigned to a staff member. Choose a different one.' });
     throw error;
   } finally { client.release(); }
-  return res.status(201).json({ id, fullName: body.fullName, active: true, roles: role?.rows[0]?[role.rows[0].name]:[], mustChangePasskey: false });
+  return res.status(201).json({ id, fullName: body.fullName, active: true, roles: role?.rows[0]?[role.rows[0].name]:[], mustChangePasskey: false, photoDataUrl });
 });
 
 router.post('/admin/staff/:id/reset-passkey', authenticate, requirePermission('staff:update'), async (req, res) => {
@@ -897,7 +914,15 @@ router.patch('/admin/staff/:id', authenticate, requirePermission('staff:update')
       WHERE s.active = true AND r.system_role = true`);
     if (Number(count.rows[0]?.count ?? 0) <= 1) return res.status(409).json({ error: 'Cannot deactivate the last super admin' });
   }
-  await query('UPDATE staff SET full_name = COALESCE($1, full_name), active = COALESCE($2, active), updated_at = now() WHERE id = $3', [body.fullName ?? null, body.active ?? null, params.data]);
+  const photoDataUrl = body.photoDataUrl?.startsWith('data:') ? await persistImageDataUrl(body.photoDataUrl, 'staffs') : body.photoDataUrl;
+  await query(`UPDATE staff SET full_name=COALESCE($1,full_name), active=COALESCE($2,active),
+    department=COALESCE($3,department),date_of_birth=CASE WHEN $4::text IS NULL THEN date_of_birth ELSE NULLIF($4,'')::date END,
+    phone_number=COALESCE($5,phone_number),email=CASE WHEN $6::text IS NULL THEN email ELSE NULLIF($6,'') END,
+    state_of_origin=COALESCE($7,state_of_origin),lga=COALESCE($8,lga),nationality=COALESCE($9,nationality),
+    qualification=COALESCE($10,qualification),next_of_kin_name=COALESCE($11,next_of_kin_name),next_of_kin_phone=COALESCE($12,next_of_kin_phone),
+    job_title=COALESCE($13,job_title),home_address=COALESCE($14,home_address),referee_guarantor=COALESCE($15,referee_guarantor),
+    photo_data_url=COALESCE($16,photo_data_url),updated_at=now() WHERE id=$17`,
+    [body.fullName??null,body.active??null,body.department??null,body.dateOfBirth??null,body.phoneNumber??null,body.email??null,body.stateOfOrigin??null,body.lga??null,body.nationality??null,body.qualification??null,body.nextOfKinName??null,body.nextOfKinPhone??null,body.jobTitle??null,body.homeAddress??null,body.refereeGuarantor??null,photoDataUrl??null,params.data]);
   await audit(req.actor!.id, 'staff.updated', 'staff', params.data, { fields: Object.keys(body) });
   return res.json({ id: params.data, ...body });
 });

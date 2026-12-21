@@ -1,10 +1,11 @@
 import 'dotenv/config';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { hashPasskey, lookupPasskey } from '../apps/server/src/passkeys.js';
+import { isStoredMediaUrl, persistImageDataUrl, storedMediaPath } from '../apps/server/src/media-storage.js';
 
 type MongoStaff = Record<string, unknown> & { _id?: { $oid?: string } | string };
 const connectionString = process.env.DATABASE_URL;
@@ -51,6 +52,17 @@ function validPasskey(value: string): boolean {
   return value.length >= 4 && /^[A-Za-z0-9_-]+$/.test(value);
 }
 
+async function staffPhotoReference(value: string): Promise<string | null> {
+  if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)) return persistImageDataUrl(value, 'staffs');
+  let filename = '';
+  try { filename = path.basename(new URL(value).pathname); } catch { filename = path.basename(value.split(/[?#]/, 1)[0] ?? ''); }
+  const reference = `/api/media/staffs/${filename}`;
+  if (!isStoredMediaUrl(reference, 'staffs')) return null;
+  const file = storedMediaPath('staffs', filename);
+  if (!file) return null;
+  try { await access(file); return reference; } catch { return null; }
+}
+
 try {
   await exportStaff();
   const records = JSON.parse(await readFile(exportFile, 'utf8')) as MongoStaff[];
@@ -94,7 +106,7 @@ try {
       const active = /^active$/i.test(valueText(record.status));
       if (active) activeCount += 1;
       const photo = valueText(record.photo);
-      const photoDataUrl = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(photo) ? photo : null;
+      const photoDataUrl = await staffPhotoReference(photo);
       const name = valueText(record.name) || 'Unknown staff member';
       const dob = dateValue(record.dob);
       const passkeyHash = lookup ? await hashPasskey(passkey) : null;
