@@ -126,8 +126,7 @@ const batchMovementSchema = z.object({
   notes: z.string().trim().max(500).default(''),
 });
 const drugPrescriptionSchema = z.object({
-  patientId: z.string().uuid().nullable().optional(),
-  patientName: z.string().trim().min(1).max(180),
+  patientId: z.string().uuid(),
   quantity: z.coerce.number().positive().max(1_000_000_000),
   unitName: z.string().trim().min(1).max(32),
   dose: z.string().trim().max(120).default(''),
@@ -135,6 +134,7 @@ const drugPrescriptionSchema = z.object({
   duration: z.string().trim().max(80).default(''),
   notes: z.string().trim().max(500).default(''),
 });
+const prescriptionCartSchema=z.object({instruction:z.string().trim().max(5000).default(''),items:z.array(z.object({drugId:z.string().uuid(),intervalHours:z.coerce.number().int().refine(value=>[4,6,8,12,24,48].includes(value)),durationDays:z.coerce.number().positive().max(365),doseAmount:z.coerce.number().positive().max(1_000_000),doseUnit:z.string().trim().min(1).max(32)})).min(1).max(30)});
 const drugSaleSchema = batchMovementSchema.extend({
   prescriptionId: z.string().uuid().nullable().optional(),
   patientName: z.string().trim().max(180).default(''),
@@ -1306,7 +1306,7 @@ router.get('/drugs/:id/history',authenticate,requireAnyPermission(['drug_history
     b.depleted_at,CASE WHEN b.expiry_date IS NULL THEN 'unknown' WHEN b.expiry_date<CURRENT_DATE THEN 'expired' ELSE 'in_date' END AS expiry_status,
     s.full_name AS received_by
     FROM drug_batches b LEFT JOIN staff s ON s.id=b.created_by WHERE b.drug_id=$1 AND NOT b.is_demo ORDER BY b.created_at DESC`,[id.data]),
-  query(`SELECT p.id,p.patient_name,p.prescribed_quantity,p.prescribed_unit,p.quantity_base,p.dose,p.frequency,p.duration,p.notes,p.status,p.prescribed_at,
+  query(`SELECT p.id,p.patient_id,p.patient_name,p.patient_status_at_prescription,p.workflow_status,p.payment_status,p.bill_amount_ngn,p.prescribed_quantity,p.prescribed_unit,p.quantity_base,p.dose,p.frequency,p.duration,p.notes,p.status,p.prescribed_at,
     s.full_name AS prescribed_by,COALESCE(sum(m.quantity_base) FILTER(WHERE m.movement_type='sale'),0) AS dispensed_quantity_base
     FROM drug_prescriptions p JOIN staff s ON s.id=p.prescribed_by
     LEFT JOIN drug_stock_movements m ON m.prescription_id=p.id
@@ -1330,15 +1330,88 @@ router.post('/drugs/:id/prescriptions',authenticate,requirePermission('drug_hist
   if(!drug.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Drug not found'})}
   const unit=await client.query<{id:string;factor_to_base:string}>('SELECT id,factor_to_base FROM drug_units WHERE drug_id=$1 AND lower(unit_name)=lower($2)',[id.data,b.unitName]);
   if(!unit.rows[0]){await client.query('ROLLBACK');return res.status(400).json({error:'Select a measurement unit defined for this drug'})}
-  if(b.patientId){const patient=await client.query('SELECT id FROM patients WHERE id=$1',[b.patientId]);if(!patient.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Patient not found'})}}
+  const patient=await client.query<{id:string;full_name:string;patient_status:'inpatient'|'outpatient'|'emergency'}>('SELECT id,full_name,patient_status FROM patients WHERE id=$1 FOR SHARE',[b.patientId]);
+  if(!patient.rows[0]){await client.query('ROLLBACK');return res.status(404).json({error:'Patient not found'})}
   const quantityBase=b.quantity*Number(unit.rows[0].factor_to_base);
-  const saved=await client.query<{id:string}>(`INSERT INTO drug_prescriptions(drug_id,patient_id,patient_name,prescribed_by,prescribed_quantity,prescribed_unit,quantity_base,dose,frequency,duration,notes)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-    [id.data,b.patientId??null,b.patientName,req.actor!.id,b.quantity,b.unitName,quantityBase,b.dose,b.frequency,b.duration,b.notes]);
+  const price=await client.query<{sale_price_per_base:string;remaining_quantity:string}>(`SELECT sale_price_per_base,remaining_quantity FROM drug_batches WHERE drug_id=$1 AND NOT is_demo AND expiry_date>=CURRENT_DATE AND remaining_quantity>0 ORDER BY expiry_date,created_at FOR SHARE`,[id.data]);
+  let unpricedQuantity=quantityBase;let billAmount=0;for(const batch of price.rows){if(unpricedQuantity<=0.000001)break;const quantity=Math.min(unpricedQuantity,Number(batch.remaining_quantity));billAmount+=quantity*Number(batch.sale_price_per_base);unpricedQuantity-=quantity}
+  if(unpricedQuantity>0.000001){await client.query('ROLLBACK');return res.status(409).json({error:'There is not enough unexpired, priced stock to fulfil this prescription'})}
+  const amount=billAmount.toFixed(2);const patientStatus=patient.rows[0].patient_status;const workflowStatus=patientStatus==='inpatient'?'awaiting_cashier':patientStatus==='emergency'?'pharmacy_queue':'checkout_pending';const paymentStatus=patientStatus==='inpatient'?'not_billed':'awaiting_payment';
+  const saved=await client.query<{id:string}>(`INSERT INTO drug_prescriptions(drug_id,patient_id,patient_name,prescribed_by,prescribed_quantity,prescribed_unit,quantity_base,dose,frequency,duration,notes,patient_status_at_prescription,workflow_status,payment_status,bill_amount_ngn)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+    [id.data,b.patientId,patient.rows[0].full_name,req.actor!.id,b.quantity,b.unitName,quantityBase,b.dose,b.frequency,b.duration,b.notes,patientStatus,workflowStatus,paymentStatus,amount]);
   await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'drug.prescribed','drug_prescription',$2,$3)`,
-    [req.actor!.id,saved.rows[0]!.id,JSON.stringify({drugId:id.data,patientName:b.patientName,quantity:b.quantity,unit:b.unitName,dose:b.dose,frequency:b.frequency,duration:b.duration})]);
-  await client.query('COMMIT');return res.status(201).json({id:saved.rows[0]!.id});
+    [req.actor!.id,saved.rows[0]!.id,JSON.stringify({drugId:id.data,patientId:b.patientId,patientName:patient.rows[0].full_name,patientStatus,workflowStatus,billAmountNgn:amount,quantity:b.quantity,unit:b.unitName,dose:b.dose,frequency:b.frequency,duration:b.duration})]);
+  await client.query('COMMIT');return res.status(201).json({id:saved.rows[0]!.id,workflowStatus,billAmountNgn:amount});
  }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+});
+
+router.get('/patients/:id/prescription-options',authenticate,requirePermission('drug_history:manage'),async(req,res)=>{
+ const patientId=idSchema.safeParse(req.params.id);if(!patientId.success)return res.status(400).json({error:'Invalid patient id'});
+ const patient=await query('SELECT id FROM patients WHERE id=$1',[patientId.data]);if(!patient.rows[0])return res.status(404).json({error:'Patient not found'});
+ return res.json((await query(`SELECT d.id,d.name,d.generic_name,d.strength,d.dosage_form,d.base_unit,
+  COALESCE((SELECT min(b.sale_price_per_base) FROM drug_batches b WHERE b.drug_id=d.id AND NOT b.is_demo AND b.expiry_date>=CURRENT_DATE),0)::text AS sale_price_per_base,
+  COALESCE((SELECT sum(b.remaining_quantity) FROM drug_batches b WHERE b.drug_id=d.id AND NOT b.is_demo AND b.expiry_date>=CURRENT_DATE),0)::text AS usable_quantity,
+  COALESCE((SELECT json_agg(json_build_object('name',u.unit_name,'factorToBase',u.factor_to_base) ORDER BY u.factor_to_base) FROM drug_units u WHERE u.drug_id=d.id),'[]'::json) AS units
+  FROM drug_catalog d WHERE NOT d.is_demo ORDER BY d.name,d.strength`)).rows);
+});
+router.get('/medication-patient-candidates',authenticate,requirePermission('drug_history:manage'),async(req,res)=>{
+ const q=String(req.query.q??'').trim().slice(0,100);return res.json((await query(`SELECT id,full_name,patient_number,patient_status FROM patients WHERE $1='' OR full_name ILIKE '%'||$1||'%' OR patient_number ILIKE '%'||$1||'%' OR COALESCE(mongo_id,'') ILIKE '%'||$1||'%' OR btrim(COALESCE(mongo_data->>'hop','')) ILIKE '%'||$1||'%' ORDER BY full_name LIMIT 500`,[q])).rows);
+});
+
+router.get('/patients/:id/drug-prescriptions',authenticate,requirePermission('patients:read'),async(req,res)=>{
+ const patientId=idSchema.safeParse(req.params.id);if(!patientId.success)return res.status(400).json({error:'Invalid patient id'});
+ return res.json((await query(`SELECT p.id,p.drug_id,d.name AS drug_name,d.strength,d.base_unit,p.patient_name,p.patient_status_at_prescription,p.workflow_status,p.payment_status,p.bill_amount_ngn,
+  p.prescription_group_id,p.instruction,p.interval_hours,p.duration_days,p.dose_amount,p.dose_unit,p.prescribed_quantity,p.prescribed_unit,p.dose,p.frequency,p.duration,p.notes,p.status,p.prescribed_at,s.full_name AS prescribed_by,
+  cs.full_name AS cashier_name,ps.full_name AS dispensed_by
+  FROM drug_prescriptions p JOIN drug_catalog d ON d.id=p.drug_id JOIN staff s ON s.id=p.prescribed_by
+  LEFT JOIN staff cs ON cs.id=p.cashier_approved_by LEFT JOIN staff ps ON ps.id=p.dispensed_by
+  WHERE p.patient_id=$1 ORDER BY p.prescribed_at DESC`,[patientId.data])).rows);
+});
+router.post('/patients/:id/drug-prescriptions',authenticate,requirePermission('drug_history:manage'),async(req,res)=>{
+ const patientId=idSchema.safeParse(req.params.id);const body=validate(prescriptionCartSchema,req.body,res);if(!patientId.success)return res.status(400).json({error:'Invalid patient id'});if(!body)return;const client=await pool.connect();
+ try{await client.query('BEGIN');const patient=await client.query<{id:string;full_name:string;patient_status:'inpatient'|'outpatient'|'emergency'}>('SELECT id,full_name,patient_status FROM patients WHERE id=$1 FOR SHARE',[patientId.data]);const person=patient.rows[0];if(!person){await client.query('ROLLBACK');return res.status(404).json({error:'Patient not found'})}
+  const groupId=randomUUID();const created:{id:string;drugId:string;billAmountNgn:string;totalQuantity:string;unit:string}[]=[];const remainingByBatch=new Map<string,number>();
+  for(const item of body.items){const drug=await client.query<{name:string;strength:string}>('SELECT name,strength FROM drug_catalog WHERE id=$1 AND NOT is_demo',[item.drugId]);if(!drug.rows[0]){await client.query('ROLLBACK');return res.status(404).json({error:'A selected drug is no longer available'})}
+   const unit=await client.query<{factor_to_base:string}>('SELECT factor_to_base FROM drug_units WHERE drug_id=$1 AND lower(unit_name)=lower($2)',[item.drugId,item.doseUnit]);if(!unit.rows[0]){await client.query('ROLLBACK');return res.status(400).json({error:`${item.doseUnit} is not a configured unit for ${drug.rows[0].name}`})}
+   const dosesPerDay=24/item.intervalHours;const totalQuantity=Number((item.doseAmount*dosesPerDay*item.durationDays).toFixed(3));const totalBase=totalQuantity*Number(unit.rows[0].factor_to_base);
+   const batches=await client.query<{id:string;remaining_quantity:string;sale_price_per_base:string}>('SELECT id,remaining_quantity,sale_price_per_base FROM drug_batches WHERE drug_id=$1 AND NOT is_demo AND expiry_date>=CURRENT_DATE AND remaining_quantity>0 ORDER BY expiry_date,created_at FOR UPDATE',[item.drugId]);let need=totalBase;let bill=0;
+   for(const batch of batches.rows){if(need<=0.000001)break;const available=remainingByBatch.get(batch.id)??Number(batch.remaining_quantity);const amount=Math.min(need,available);if(amount<=0)continue;bill+=amount*Number(batch.sale_price_per_base);remainingByBatch.set(batch.id,available-amount);need-=amount}
+   if(need>0.000001){await client.query('ROLLBACK');return res.status(409).json({error:`Not enough unexpired stock to fill the prescribed course of ${drug.rows[0].name}`})}
+   const lineBill=bill.toFixed(2);const workflowStatus=person.patient_status==='inpatient'?'awaiting_cashier':person.patient_status==='emergency'?'pharmacy_queue':'checkout_pending';const paymentStatus=person.patient_status==='inpatient'?'not_billed':'awaiting_payment';const dose=`${item.doseAmount} ${item.doseUnit}`;const frequency=`Every ${item.intervalHours} hours`;const duration=`${item.durationDays} days`;
+   const saved=await client.query<{id:string}>(`INSERT INTO drug_prescriptions(drug_id,patient_id,patient_name,prescribed_by,prescribed_quantity,prescribed_unit,quantity_base,dose,frequency,duration,notes,patient_status_at_prescription,workflow_status,payment_status,bill_amount_ngn,prescription_group_id,instruction,interval_hours,duration_days,dose_amount,dose_unit)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,[item.drugId,person.id,person.full_name,req.actor!.id,totalQuantity,item.doseUnit,totalBase,dose,frequency,duration,body.instruction,person.patient_status,workflowStatus,paymentStatus,lineBill,groupId,body.instruction,item.intervalHours,item.durationDays,item.doseAmount,item.doseUnit]);
+   created.push({id:saved.rows[0]!.id,drugId:item.drugId,billAmountNgn:lineBill,totalQuantity:String(totalQuantity),unit:item.doseUnit});
+  }
+  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'drug.prescription_cart_submitted','patient',$2,$3)`,[req.actor!.id,person.id,JSON.stringify({groupId,patientStatus:person.patient_status,itemCount:created.length,totalAmountNgn:created.reduce((sum,item)=>sum+Number(item.billAmountNgn),0),workflowStatus:person.patient_status==='inpatient'?'awaiting_cashier':person.patient_status==='emergency'?'pharmacy_queue':'checkout_pending'})]);await client.query('COMMIT');return res.status(201).json({groupId,workflowStatus:person.patient_status==='inpatient'?'awaiting_cashier':person.patient_status==='emergency'?'pharmacy_queue':'checkout_pending',items:created});
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+});
+
+router.get('/medication-workflow',authenticate,requireAnyPermission(['checkout:manage','drugs:manage']),async(_req,res)=>res.json((await query(`SELECT p.id,p.patient_id,p.patient_name,p.patient_status_at_prescription,p.workflow_status,p.payment_status,p.bill_amount_ngn,
+ d.name AS drug_name,d.strength,d.base_unit,p.prescribed_quantity,p.prescribed_unit,p.dose,p.frequency,p.duration,p.notes,p.prescribed_at,s.full_name AS prescribed_by
+ FROM drug_prescriptions p JOIN drug_catalog d ON d.id=p.drug_id JOIN staff s ON s.id=p.prescribed_by
+ WHERE p.workflow_status IN ('awaiting_cashier','pharmacy_queue') ORDER BY p.prescribed_at`,[])).rows));
+
+router.post('/medication-workflow/:id/approve',authenticate,requirePermission('checkout:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid prescription id'});const client=await pool.connect();
+ try{await client.query('BEGIN');const result=await client.query<{workflow_status:string;patient_status_at_prescription:string;bill_amount_ngn:string}>('SELECT workflow_status,patient_status_at_prescription,bill_amount_ngn FROM drug_prescriptions WHERE id=$1 FOR UPDATE',[id.data]);const p=result.rows[0];if(!p){await client.query('ROLLBACK');return res.status(404).json({error:'Prescription not found'})}if(p.patient_status_at_prescription==='emergency'||p.workflow_status!=='awaiting_cashier'){await client.query('ROLLBACK');return res.status(409).json({error:'This prescription is not waiting for cashier approval'})}
+  await client.query(`UPDATE drug_prescriptions SET workflow_status='pharmacy_queue',payment_status='awaiting_payment',cashier_approved_by=$2,cashier_approved_at=now(),updated_at=now() WHERE id=$1`,[id.data,req.actor!.id]);await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'medication.cashier_approved','drug_prescription',$2,$3)`,[req.actor!.id,id.data,JSON.stringify({billAmountNgn:p.bill_amount_ngn,patientStatus:p.patient_status_at_prescription})]);await client.query('COMMIT');return res.json({ok:true,workflowStatus:'pharmacy_queue',paymentStatus:'awaiting_payment'});
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+});
+
+router.post('/medication-workflow/:id/dispense',authenticate,requirePermission('drugs:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);if(!id.success)return res.status(400).json({error:'Invalid prescription id'});const client=await pool.connect();
+ try{await client.query('BEGIN');const found=await client.query<{drug_id:string;patient_name:string;quantity_base:string;workflow_status:string}>('SELECT drug_id,patient_name,quantity_base,workflow_status FROM drug_prescriptions WHERE id=$1 FOR UPDATE',[id.data]);const p=found.rows[0];if(!p){await client.query('ROLLBACK');return res.status(404).json({error:'Prescription not found'})}if(p.workflow_status!=='pharmacy_queue'){await client.query('ROLLBACK');return res.status(409).json({error:'Prescription is not in the pharmacy queue'})}
+  let remaining=Number(p.quantity_base);const batches=await client.query<{id:string;remaining_quantity:string;sale_price_per_base:string;purchase_cost_per_base:string}>('SELECT id,remaining_quantity,sale_price_per_base,purchase_cost_per_base FROM drug_batches WHERE drug_id=$1 AND NOT is_demo AND expiry_date>=CURRENT_DATE AND remaining_quantity>0 ORDER BY expiry_date,created_at FOR UPDATE',[p.drug_id]);const available=batches.rows.reduce((sum,b)=>sum+Number(b.remaining_quantity),0);if(available+0.000001<remaining){await client.query('ROLLBACK');return res.status(409).json({error:`Insufficient unexpired stock. ${available} base units are available.`})}
+  for(const batch of batches.rows){if(remaining<=0.000001)break;const qty=Math.min(remaining,Number(batch.remaining_quantity));const cost=(qty*Number(batch.purchase_cost_per_base)).toFixed(2);const revenue=(qty*Number(batch.sale_price_per_base)).toFixed(2);await client.query('UPDATE drug_batches SET remaining_quantity=remaining_quantity-$1,depleted_at=CASE WHEN remaining_quantity-$1<=0 THEN COALESCE(depleted_at,now()) ELSE depleted_at END WHERE id=$2',[qty,batch.id]);await client.query(`INSERT INTO drug_stock_movements(drug_id,batch_id,actor_id,movement_type,quantity_base,cost_amount,revenue_amount,profit_loss,currency_code,notes,patient_name,prescription_id) VALUES($1,$2,$3,'sale',$4,$5,$6,$7,'NGN','Dispensed from medication workflow',$8,$9)`,[p.drug_id,batch.id,req.actor!.id,qty,cost,revenue,(Number(revenue)-Number(cost)).toFixed(2),p.patient_name,id.data]);remaining-=qty}
+  await client.query(`UPDATE drug_prescriptions SET workflow_status='dispensed',status='completed',dispensed_by=$2,dispensed_at=now(),updated_at=now() WHERE id=$1`,[id.data,req.actor!.id]);await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'medication.dispensed','drug_prescription',$2,'{}'::jsonb)`,[req.actor!.id,id.data]);await client.query('COMMIT');return res.json({ok:true,workflowStatus:'dispensed'});
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+});
+
+router.get('/checkout/medication-bills',authenticate,requirePermission('checkout:manage'),async(_req,res)=>res.json((await query(`SELECT p.id AS prescription_id,p.patient_name,p.patient_status_at_prescription,d.name AS drug_name,d.strength,p.prescribed_quantity,p.prescribed_unit,p.dose,p.frequency,p.duration,p.bill_amount_ngn,p.payment_status,p.prescribed_at,s.full_name AS prescribed_by
+ FROM drug_prescriptions p JOIN drug_catalog d ON d.id=p.drug_id JOIN staff s ON s.id=p.prescribed_by WHERE p.payment_status='awaiting_payment' ORDER BY p.prescribed_at`,[])).rows));
+router.post('/checkout/medication-bills/:id/pay',authenticate,requirePermission('checkout:manage'),async(req,res)=>{
+ const id=idSchema.safeParse(req.params.id);const body=validate(investigationPaymentSchema,req.body,res);if(!id.success)return res.status(400).json({error:'Invalid medication bill'});if(!body)return;const client=await pool.connect();try{await client.query('BEGIN');const result=await client.query<{bill_amount_ngn:string;payment_status:string}>('SELECT bill_amount_ngn,payment_status FROM drug_prescriptions WHERE id=$1 FOR UPDATE',[id.data]);const p=result.rows[0];if(!p){await client.query('ROLLBACK');return res.status(404).json({error:'Medication bill not found'})}if(p.payment_status!=='awaiting_payment'){await client.query('ROLLBACK');return res.status(409).json({error:'This medication bill is already closed'})}await client.query('INSERT INTO drug_prescription_payments(prescription_id,amount_ngn,payment_method,reference,received_by) VALUES($1,$2,$3,$4,$5)',[id.data,p.bill_amount_ngn,body.paymentMethod,body.reference,req.actor!.id]);const paid=await client.query<{workflow_status:string}>(`UPDATE drug_prescriptions SET payment_status='paid',workflow_status=CASE WHEN workflow_status='checkout_pending' THEN 'pharmacy_queue' ELSE workflow_status END,updated_at=now() WHERE id=$1 RETURNING workflow_status`,[id.data]);await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,target_id,details) VALUES($1,'medication.payment_confirmed','drug_prescription',$2,$3)`,[req.actor!.id,id.data,JSON.stringify({amountNgn:p.bill_amount_ngn,paymentMethod:body.paymentMethod,reference:body.reference,workflowStatus:paid.rows[0]?.workflow_status})]);await client.query('COMMIT');return res.json({ok:true,paymentStatus:'paid',workflowStatus:paid.rows[0]?.workflow_status});}catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
 });
 
 router.post('/drugs/sales', authenticate, requirePermission('drugs:manage'), async (req, res) => {
@@ -1388,7 +1461,10 @@ router.post('/drugs/sales', authenticate, requirePermission('drugs:manage'), asy
     [batch.drug_id, body.batchId, req.actor!.id, quantityBase, value.cost, value.revenue, value.profit, body.notes, patientName, prescriptionId]);
     if(prescriptionId){
       const dispensed=await client.query<{quantity:string}>('SELECT sum(quantity_base) AS quantity FROM drug_stock_movements WHERE prescription_id=$1 AND movement_type=\'sale\'',[prescriptionId]);
-      await client.query(`UPDATE drug_prescriptions SET status=CASE WHEN $2::numeric>=quantity_base-0.000001 THEN 'completed' ELSE status END,updated_at=now() WHERE id=$1`,[prescriptionId,dispensed.rows[0]?.quantity??0]);
+      await client.query(`UPDATE drug_prescriptions SET status=CASE WHEN $2::numeric>=quantity_base-0.000001 THEN 'completed' ELSE status END,
+        workflow_status=CASE WHEN workflow_status='pharmacy_queue' AND $2::numeric>=quantity_base-0.000001 THEN 'dispensed' ELSE workflow_status END,
+        dispensed_by=CASE WHEN workflow_status='pharmacy_queue' AND $2::numeric>=quantity_base-0.000001 THEN $3 ELSE dispensed_by END,
+        dispensed_at=CASE WHEN workflow_status='pharmacy_queue' AND $2::numeric>=quantity_base-0.000001 THEN now() ELSE dispensed_at END,updated_at=now() WHERE id=$1`,[prescriptionId,dispensed.rows[0]?.quantity??0,req.actor!.id]);
     }
     await client.query(`INSERT INTO audit_events (actor_id,event_type,target_type,target_id,details)
       VALUES ($1,'drug.sale_recorded','drug_batch',$2,$3)`,
