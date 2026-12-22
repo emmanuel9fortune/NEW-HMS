@@ -25,6 +25,7 @@
     "bootstrap:admin": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/bootstrap-admin.ts",
     "reset:superadmin": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/reset-superadmin.ts",
     "import:mongo-patient-medications": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-patient-medications.ts",
+    "import:mongo-prescriptions": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-prescriptions.ts",
     "import:mongo-patient-urine": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-patient-urine.ts",
     "import:mongo-patient-lab-scan": "node --import ./scripts/tsx-windows-compat.mjs --import tsx scripts/import-mongo-patient-lab-scan.ts"
   },

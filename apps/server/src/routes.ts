@@ -194,7 +194,7 @@ const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../
 let mongoMigrationActive=false;
 type MigrationStepResult={name:string;status:'completed'|'failed';exitCode:number|null;output:string;error:string};
 function runImportScript(name:string):Promise<MigrationStepResult>{
- const scripts:Record<string,string>={'patients':'scripts/import-mongo-patients.ts','staff':'scripts/import-mongo-staff.ts','inventory':'scripts/import-ofm-utils.ts','catalogs':'scripts/import-ofm-catalogs.ts','clinical-notes':'scripts/import-mongo-clinical-notes.ts','patient-vitals':'scripts/import-mongo-vitals.ts','patient-diagnoses':'scripts/import-mongo-patient-diagnoses.ts','patient-medications':'scripts/import-mongo-patient-medications.ts','patient-urine':'scripts/import-mongo-patient-urine.ts','antenatal-records':'scripts/import-mongo-antenatal.ts','patient-lab-scan':'scripts/import-mongo-patient-lab-scan.ts','patient-requests':'scripts/import-mongo-patient-requests.ts','billing-and-expenses':'scripts/import-mongo-billing.ts'};
+ const scripts:Record<string,string>={'schema':'scripts/migrate.ts','patients':'scripts/import-mongo-patients.ts','staff':'scripts/import-mongo-staff.ts','inventory':'scripts/import-ofm-utils.ts','catalogs':'scripts/import-ofm-catalogs.ts','clinical-notes':'scripts/import-mongo-clinical-notes.ts','patient-vitals':'scripts/import-mongo-vitals.ts','patient-diagnoses':'scripts/import-mongo-patient-diagnoses.ts','patient-medications':'scripts/import-mongo-patient-medications.ts','patient-prescriptions':'scripts/import-mongo-prescriptions.ts','patient-urine':'scripts/import-mongo-patient-urine.ts','antenatal-records':'scripts/import-mongo-antenatal.ts','patient-lab-scan':'scripts/import-mongo-patient-lab-scan.ts','patient-requests':'scripts/import-mongo-patient-requests.ts','billing-and-expenses':'scripts/import-mongo-billing.ts'};
  const script=scripts[name];if(!script)throw new Error('Unknown MongoDB import step');
  return new Promise((resolve)=>{
   const child=spawn(process.execPath,['--import','./scripts/tsx-windows-compat.mjs','--import','tsx',script],{cwd:projectRoot,env:process.env,stdio:['ignore','pipe','pipe']});
@@ -208,7 +208,7 @@ function runImportScript(name:string):Promise<MigrationStepResult>{
 async function performMongoMigration(runId:string,actorId:string){
  const steps:MigrationStepResult[]=[];
  try{
-  for(const name of ['patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses','patient-medications','patient-urine','antenatal-records','patient-lab-scan','patient-requests','billing-and-expenses'])steps.push(await runImportScript(name));
+   for(const name of ['schema','patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses','patient-medications','patient-prescriptions','patient-urine','antenatal-records','patient-lab-scan','patient-requests','billing-and-expenses'])steps.push(await runImportScript(name));
   const failed=steps.filter(step=>step.status==='failed').length;
   const status=failed===0?'completed':failed===steps.length?'failed':'partial';
   await query('UPDATE data_migration_runs SET status=$2,details=$3::jsonb,finished_at=now(),error=$4 WHERE id=$1',[runId,status,JSON.stringify(steps),failed?`${failed} import step(s) failed`:null]);
@@ -370,7 +370,7 @@ router.post('/admin/data-migrations/mongo',authenticate,requirePermission('*'),a
  try{
   const result=await query(`INSERT INTO data_migration_runs(migration_key,status,started_by) VALUES('mongo_to_postgresql','running',$1) RETURNING id,status,started_at`,[req.actor!.id]);
   const run=result.rows[0] as {id:string;status:string;started_at:string};
-  await audit(req.actor!.id,'migration.mongo_started','data_migration_run',run.id,{steps:['patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses','patient-medications','patient-urine','antenatal-records','patient-lab-scan','patient-requests','billing-and-expenses']});
+  await audit(req.actor!.id,'migration.mongo_started','data_migration_run',run.id,{steps:['schema','patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses','patient-medications','patient-prescriptions','patient-urine','antenatal-records','patient-lab-scan','patient-requests','billing-and-expenses']});
   void performMongoMigration(run.id,req.actor!.id);
   return res.status(202).json(run);
  }catch(error){mongoMigrationActive=false;throw error}
@@ -1402,6 +1402,17 @@ router.get('/patients/:id/drug-prescriptions',authenticate,requirePermission('pa
   FROM drug_prescriptions p JOIN drug_catalog d ON d.id=p.drug_id JOIN staff s ON s.id=p.prescribed_by
   LEFT JOIN staff cs ON cs.id=p.cashier_approved_by LEFT JOIN staff ps ON ps.id=p.dispensed_by
   WHERE p.patient_id=$1 ORDER BY p.prescribed_at DESC`,[patientId.data])).rows);
+});
+router.get('/patients/:id/historical-prescriptions',authenticate,requirePermission('patients:read'),async(req,res)=>{
+ const patientId=idSchema.safeParse(req.params.id);if(!patientId.success)return res.status(400).json({error:'Invalid patient id'});
+ return res.json((await query(`SELECT r.source_mongo_id,r.patient_mongo_id,r.instruction,r.doctor_reference,
+  COALESCE(NULLIF(s.full_name,''),NULLIF(r.doctor_reference,''),'Unknown clinician') AS doctor_name,r.time_stamp,r.status,r.tag,r.flag,r.oid,
+  COALESCE(jsonb_agg(jsonb_build_object('sourceEntryMongoId',i.source_entry_mongo_id,'drugs',i.drugs,'quantity',i.quantity,'price',i.price,
+   'days',i.days,'daysOn',i.days_on,'dosage',i.dosage,'time',i.time_text,'status',i.status,'timeStamp',i.time_stamp,'id',i.source_id)
+   ORDER BY i.position) FILTER(WHERE i.id IS NOT NULL),'[]'::jsonb) AS items
+  FROM mongo_prescription_records r LEFT JOIN staff s ON s.id=r.doctor_id LEFT JOIN mongo_prescription_items i ON i.prescription_record_id=r.id
+  WHERE r.patient_id=$1 OR EXISTS(SELECT 1 FROM patients p WHERE p.id=$1 AND p.mongo_id=r.patient_mongo_id)
+  GROUP BY r.id,s.full_name ORDER BY r.time_stamp DESC,r.source_mongo_id DESC`,[patientId.data])).rows);
 });
 router.post('/patients/:id/drug-prescriptions',authenticate,requirePermission('drug_history:manage'),async(req,res)=>{
  const patientId=idSchema.safeParse(req.params.id);const body=validate(prescriptionCartSchema,req.body,res);if(!patientId.success)return res.status(400).json({error:'Invalid patient id'});if(!body)return;const client=await pool.connect();
