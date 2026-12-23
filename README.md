@@ -21,7 +21,17 @@ You need Node.js 20.19 or newer and a local PostgreSQL database.
 
 To open the same interface in Electron, leave `npm run dev` running and start a second terminal in the project folder, then run `npm run dev:desktop`. Electron opens the shared Vite interface and connects to the same local API and database.
 
-For a production build, run `npm run build`, then `npm start`. The Node server serves the built Vite app and API from the same origin. On another device, browse to the server computer's configured local address after network binding, firewall rules, and HTTPS are configured. Keep `HOST=127.0.0.1` during local development. Before LAN access, configure TLS, set `COOKIE_SECURE=true`, set `HOST=0.0.0.0`, and allow the chosen server port through the centre computer's firewall.
+## Centre PC and staff desktops
+
+The centre PC runs PostgreSQL and the production Node server. Staff desktops run the Electron client, which connects to that server over the centre's LAN; the database stays on the centre PC. The server serves the production web app and API together on port `3000`.
+
+On the centre PC, set `.env` with the database connection and a private JWT secret, set `HOST=0.0.0.0`, and keep `PORT=3000`. Build the production app with `npm run build`, then run `npm start`. Allow inbound TCP port 3000 on the centre PC's firewall for the trusted hospital LAN. The centre PC should have a reserved DHCP address or static LAN address so staff can reconnect to the same IP after restarts.
+
+Build the Windows staff installer with `npm run build:desktop`; the installer is written under `apps/desktop/release-build-<timestamp>/installer`. Staff install **Carepoint Staff** on the same LAN as the centre PC. It automatically discovers the centre server, checks PostgreSQL readiness, and opens staff sign-in without asking staff to enter the server IP.
+
+Create the all-in-one centre installer with `npm run package:server`; it is written under `apps/server/release-build-<timestamp>/Carepoint Center Server Setup.exe`. The installer bundles the Node runtime and PostgreSQL runtime, creates a fresh empty database, runs all migrations, generates local credentials, opens the required private-LAN firewall ports, and registers the app and database to start with Windows. It needs the normal Windows administrator approval at install time so it can install services and firewall rules. It does not include any records from the build computer.
+
+This LAN setup uses HTTP unless a trusted HTTPS reverse proxy is configured. For deployment with real patient data, configure HTTPS on the centre server or a reverse proxy, use the HTTPS address in the desktop client, and set `COOKIE_SECURE=true` in the server environment. Do not expose the server port to the public internet.
 
 ## Current implementation
 

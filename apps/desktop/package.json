@@ -3,6 +3,39 @@
   "private": true,
   "version": "0.1.0",
   "main": "main.cjs",
-  "scripts": { "dev:desktop": "electron ." },
-  "devDependencies": { "electron": "^45.8.1" }
+  "description": "Carepoint hospital staff desktop client",
+  "author": "Carepoint",
+  "scripts": {
+    "dev:desktop": "electron .",
+    "build:win": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File ../../scripts/package-staff-windows.ps1"
+  },
+  "devDependencies": {
+    "electron": "45.8.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "org.carepoint.hospital",
+    "productName": "Carepoint Staff",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Carepoint Staff"
+    }
+  }
 }

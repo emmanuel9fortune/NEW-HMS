@@ -23,6 +23,13 @@ export async function ensureSuperAdminProfile(options: { fullName?: string; pass
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('hospital.super_admin.bootstrap'))");
 
+    // Keep permission rows in sync with the application catalog on every startup,
+    // including when the existing Super Admin profile skips account creation.
+    const permissionCodes = { '*': 'Full system access', ...permissionCatalog };
+    for (const [code, description] of Object.entries(permissionCodes)) {
+      await client.query('INSERT INTO permissions (code, description) VALUES ($1, $2) ON CONFLICT (code) DO UPDATE SET description = EXCLUDED.description', [code, description]);
+    }
+
     const existing = await client.query<{ full_name: string }>(
       `SELECT s.full_name
        FROM staff s
@@ -43,11 +50,6 @@ export async function ensureSuperAdminProfile(options: { fullName?: string; pass
     const generated = suppliedPasskey ? undefined : generatePasskey();
     const passkey = suppliedPasskey ? validateConfiguredPasskey(suppliedPasskey) : generated!.value;
     const passkeyLookup = lookupPasskey(passkey);
-
-    const permissionCodes = { '*': 'Full system access', ...permissionCatalog };
-    for (const [code, description] of Object.entries(permissionCodes)) {
-      await client.query('INSERT INTO permissions (code, description) VALUES ($1, $2) ON CONFLICT (code) DO NOTHING', [code, description]);
-    }
 
     const role = await client.query<{ id: string }>(
       `INSERT INTO roles (name, description, system_role)

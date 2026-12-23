@@ -7,6 +7,8 @@ import { issueSession, renewSessionCookie } from './sessions.js';
 export type Actor = {
   id: string;
   full_name: string;
+  department: string | null;
+  photo_data_url: string | null;
   passkey_lookup: string;
   active: boolean;
   must_change_passkey: boolean;
@@ -29,7 +31,9 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     const payload = jwt.verify(token, config.jwtSecret) as jwt.JwtPayload;
     if (typeof payload.sub !== 'string') throw new Error('Invalid subject');
     const result = await query<Actor>(
-      `SELECT s.id, s.full_name, s.passkey_lookup, s.active, s.must_change_passkey,
+      `SELECT s.id, s.full_name, s.department,
+         COALESCE(NULLIF(s.photo_data_url,''),CASE WHEN s.mongo_source_data->>'photo' ~* '^(img|staff)_[a-z0-9_-]+\.(jpg|jpeg|png|webp)$' THEN '/api/media/staffs/'||(s.mongo_source_data->>'photo') ELSE NULL END) AS photo_data_url,
+         s.passkey_lookup, s.active, s.must_change_passkey,
          COALESCE(array_agg(DISTINCT r.name) FILTER (WHERE r.id IS NOT NULL), '{}') AS roles,
          COALESCE(array_agg(DISTINCT p.code) FILTER (WHERE p.code IS NOT NULL), '{}') AS permissions
        FROM staff s

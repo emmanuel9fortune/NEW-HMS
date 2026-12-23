@@ -7,6 +7,7 @@ import { config } from './config.js';
 import { pool } from './db.js';
 import { router } from './routes.js';
 import { ensureSuperAdminProfile } from './super-admin-bootstrap.js';
+import { startServerDiscovery } from './discovery.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -53,6 +54,7 @@ async function startServer() {
   app.listen(config.port, config.host, () => {
     console.log(`Hospital server listening at http://${config.host}:${config.port}`);
   });
+  startServerDiscovery(config.port, config.discoveryPort);
 }
 
 startServer().catch(async (error: unknown) => {
