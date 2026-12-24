@@ -69,8 +69,8 @@ export async function ensureSuperAdminProfile(options: { fullName?: string; pass
     await client.query('INSERT INTO staff_roles (staff_id, role_id) VALUES ($1, $2)', [staff.rows[0]!.id, role.rows[0]!.id]);
     await client.query(
       `INSERT INTO audit_events (actor_id, event_type, target_type, target_id, details)
-       VALUES ($1, 'system.bootstrap', 'staff', $1, $2::jsonb)`,
-      [staff.rows[0]!.id, JSON.stringify({ source: 'server_startup' })],
+       VALUES ($1::uuid, 'system.bootstrap', 'staff', $2::text, $3::jsonb)`,
+      [staff.rows[0]!.id, staff.rows[0]!.id, JSON.stringify({ source: 'server_startup' })],
     );
     await client.query('COMMIT');
     return { created: true, fullName, ...(generated ? { generatedPasskey: generated.value } : {}) };
