@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -105,6 +106,16 @@ try {
   const subscriptionSummary = subscriptions.map((doc) => ({ name: cleanName(doc.name), package: cleanName(doc.suscript), duration: cleanName(doc.duration) }));
 
   await client.query('BEGIN');
+  async function archive(collection:string,doc:MongoDoc){
+    const sourceId=mongoId(doc)??`sha256:${createHash('sha256').update(JSON.stringify(doc)).digest('hex')}`;
+    await client.query(`INSERT INTO mongo_import_archive(source_database,source_collection,source_mongo_id,archive_reason,source_document)
+      VALUES('ofm',$1,$2,'raw catalog/configuration source snapshot',$3::jsonb)
+      ON CONFLICT(source_database,source_collection,source_mongo_id) DO UPDATE SET archive_reason=EXCLUDED.archive_reason,source_document=EXCLUDED.source_document,updated_at=now()`,[collection,sourceId,JSON.stringify(doc)]);
+  }
+  for(const doc of diagnoses)await archive('diagnoses',doc);
+  for(const doc of services)await archive('services',doc);
+  for(const doc of cards)await archive('cards',doc);
+  for(const doc of subscriptions)await archive('subscribes',doc);
   let importedDiagnoses = 0;
   let updatedDiagnoses = 0;
   for (const row of diagnosisRows.values()) {
@@ -137,13 +148,13 @@ try {
     WHERE s.active AND lower(r.name)='super admin' ORDER BY s.created_at LIMIT 1`);
   await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,details) VALUES($1,'catalogs.ofm_imported','MongoDB ofm',$2)`, [
     actor.rows[0]?.id ?? null,
-    JSON.stringify({ importedDiagnoses, updatedDiagnoses, importedClinical, updatedClinical, skippedDiagnosis, skippedClinical, missingPrice, cardSource, legacyCardFees: legacyCardFees.map((doc) => ({ name: cleanName(doc.name), price: money(doc.price) })), subscriptions: subscriptionSummary, antenatalPriceSourceFound: false }),
+    JSON.stringify({ importedDiagnoses, updatedDiagnoses, importedClinical, updatedClinical, skippedDiagnosis, skippedClinical, missingPrice, archiveCounts:{diagnoses:diagnoses.length,services:services.length,cards:cards.length,subscribes:subscriptions.length},cardSource, legacyCardFees: legacyCardFees.map((doc) => ({ name: cleanName(doc.name), price: money(doc.price) })), subscriptions: subscriptionSummary, antenatalPriceSourceFound: false }),
   ]);
   await client.query('COMMIT');
 
   console.log(JSON.stringify({
-    diagnosisSource: diagnoses.length, diagnosesAvailable: diagnosisRows.size, diagnosesImported: importedDiagnoses, diagnosesUpdated: updatedDiagnoses, skippedDiagnosis,
-    serviceSource: services.length, clinicalAvailable: clinicalRows.size, clinicalImported: importedClinical, clinicalUpdated: updatedClinical, skippedClinical, missingPrice,
+    diagnosisSource: diagnoses.length, diagnosesAvailable: diagnosisRows.size, diagnosesImported: importedDiagnoses, diagnosesUpdated: updatedDiagnoses, skippedDiagnosis,diagnosisDocumentsArchived:diagnoses.length,
+    serviceSource: services.length, clinicalAvailable: clinicalRows.size, clinicalImported: importedClinical, clinicalUpdated: updatedClinical, skippedClinical, missingPrice,serviceDocumentsArchived:services.length,cardDocumentsArchived:cards.length,subscriptionDocumentsArchived:subscriptions.length,
     cardConfigurationSource: cardSource, cardFeesApplied: { morning: morningFee, evening: eveningFee, family: cardSource?.family ?? 0 }, legacyCardFeeRecords: legacyCardFees.map((doc) => ({ name: cleanName(doc.name), price: money(doc.price) })),
     subscriptions: subscriptionSummary, antenatalPackagePricesFound: false,
   }, null, 2));

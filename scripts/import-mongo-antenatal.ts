@@ -75,6 +75,12 @@ try {
   const assessments = JSON.parse(await readFile(assessmentFile, 'utf8')) as MongoDoc[];
   const labourDocs = JSON.parse(await readFile(labourFile,'utf8')) as MongoDoc[];
   const babyDocs = JSON.parse(await readFile(babyFile,'utf8')) as MongoDoc[];
+  const sourceProfiles=patients.filter(patient=>profileFields.some(([,key])=>value(patient,key).trim()!=='')).length;
+  const sourceOperations=patients.reduce((total,patient)=>total+(Array.isArray(patient.operations)?patient.operations.length:0),0);
+  const sourceRecords=patients.reduce((total,patient)=>total+(Array.isArray(patient.anteNatalRecords)?patient.anteNatalRecords.length:0),0);
+  const sourceAssessments=assessments.length;
+  const sourceLabourRows=labourDocs.reduce((total,doc)=>total+(Array.isArray(doc.labour)?doc.labour.length:0),0);
+  const sourceBabyRows=babyDocs.reduce((total,doc)=>total+(Array.isArray(doc.baby)?doc.baby.length:0),0);
   const client = await pool.connect();
   let profileCount = 0, operationCount = 0, recordCount = 0, assessmentCount = 0,labourCount=0,babyCount=0;
   let unmatchedPatients = 0, unmatchedAssessments = 0,unmatchedLabour=0,unmatchedBaby=0;
@@ -139,7 +145,7 @@ try {
   } finally {
     client.release();
   }
-  console.log(JSON.stringify({ patientsRead: patients.length, profilesImported: profileCount, operationsImported: operationCount, antenatalRecordsImported: recordCount, assessmentsImported: assessmentCount,labourRecordsImported:labourCount,babyVitalsImported:babyCount, unmatchedPatients, unmatchedAssessments,unmatchedLabour,unmatchedBaby }, null, 2));
+  console.log(JSON.stringify({ patientsRead: patients.length, sourceProfiles,profilesImported: profileCount,sourceOperations,operationsImported: operationCount,sourceRecords,antenatalRecordsImported: recordCount,sourceAssessments,assessmentsImported: assessmentCount,sourceLabourRows,labourRecordsImported:labourCount,sourceBabyRows,babyVitalsImported:babyCount, unmatchedPatients, unmatchedAssessments,unmatchedLabour,unmatchedBaby }, null, 2));
 } finally {
   await pool.end();
   await rm(tempDir, { recursive: true, force: true });

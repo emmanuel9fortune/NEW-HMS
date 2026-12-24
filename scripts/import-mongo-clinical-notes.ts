@@ -59,16 +59,24 @@ try {
   await exportCollection('antenatsubs');
   const clinicalDocs = JSON.parse(await readFile(path.join(tempDir, 'clinicalnotes.json'), 'utf8')) as ClinicalDoc[];
   const antenatalDocs = JSON.parse(await readFile(path.join(tempDir, 'antenatsubs.json'), 'utf8')) as AntenatalDoc[];
+  const sourceNotes=clinicalDocs.reduce((total,doc)=>total+(Array.isArray(doc.clinicalnote)?doc.clinicalnote.length:0),0);
   const target = await client.query<{name: string; port: string}>("SELECT current_database() AS name,current_setting('port') AS port");
   if (target.rows[0]?.name !== 'hospital_local_2026' || target.rows[0]?.port !== '5433') throw new Error('Refusing to import clinical notes into an unexpected PostgreSQL target');
   const staffRows = await client.query<{id: string; mongo_id: string; full_name: string}>('SELECT id,mongo_id,full_name FROM staff WHERE mongo_id IS NOT NULL');
   const staffByMongo = new Map(staffRows.rows.map(row => [row.mongo_id.toLowerCase(), row]));
   await client.query('BEGIN');
-  let importedNotes = 0, updatedNotes = 0, unmatchedPatients = 0, unmatchedDoctors = 0, missingPatientUid = 0;
+  let importedNotes = 0, updatedNotes = 0, unmatchedPatients = 0, unmatchedDoctors = 0, missingPatientUid = 0, skippedNotesWithoutUid=0,archivedDocumentsWithoutUid=0;
   for (const doc of clinicalDocs) {
     const patientMongoId = text(doc.uid).toLowerCase();
     const parentId = objectId(doc._id);
-    if (!patientMongoId) { missingPatientUid++; continue; }
+    if (!patientMongoId) {
+      missingPatientUid++;skippedNotesWithoutUid+=Array.isArray(doc.clinicalnote)?doc.clinicalnote.length:0;
+      const sourceId=objectId(doc._id)||`sha256:${createHash('sha256').update(JSON.stringify(doc)).digest('hex')}`;
+      await client.query(`INSERT INTO mongo_import_archive(source_database,source_collection,source_mongo_id,archive_reason,source_document)
+        VALUES('ofm','clinicalnotes',$1,'clinical source has no patient UID',$2::jsonb)
+        ON CONFLICT(source_database,source_collection,source_mongo_id) DO UPDATE SET archive_reason=EXCLUDED.archive_reason,source_document=EXCLUDED.source_document,updated_at=now()`,[sourceId,JSON.stringify(doc)]);
+      archivedDocumentsWithoutUid++;continue;
+    }
     const patientResult = await client.query<{id: string}>('SELECT id FROM patients WHERE mongo_id=$1 LIMIT 1', [patientMongoId]);
     const patientId = patientResult.rows[0]?.id ?? null;
     const notes = Array.isArray(doc.clinicalnote) ? doc.clinicalnote : [];
@@ -102,9 +110,9 @@ try {
     }
   }
   const actor = await client.query<{id:string}>(`SELECT s.id FROM staff s JOIN staff_roles sr ON sr.staff_id=s.id JOIN roles r ON r.id=sr.role_id WHERE s.active AND lower(r.name)='super admin' ORDER BY s.created_at LIMIT 1`);
-  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,details) VALUES($1,'clinical.mongo_imported','MongoDB ofm',$2)`,[actor.rows[0]?.id??null,JSON.stringify({clinicalDocuments:clinicalDocs.length,importedNotes,updatedNotes,unmatchedPatients,unmatchedDoctors,missingPatientUid,antenatalDocuments:antenatalDocs.length,antenatalPricesUpdated:antenatalImported})]);
+  await client.query(`INSERT INTO audit_events(actor_id,event_type,target_type,details) VALUES($1,'clinical.mongo_imported','MongoDB ofm',$2)`,[actor.rows[0]?.id??null,JSON.stringify({clinicalDocuments:clinicalDocs.length,sourceNotes,importedNotes,updatedNotes,skippedNotesWithoutUid,archivedDocumentsWithoutUid,unmatchedPatients,unmatchedDoctors,missingPatientUid,antenatalDocuments:antenatalDocs.length,antenatalPricesUpdated:antenatalImported})]);
   await client.query('COMMIT');
-  console.log(JSON.stringify({clinicalDocuments:clinicalDocs.length,importedNotes,updatedNotes,unmatchedPatients,unmatchedDoctors,missingPatientUid,antenatalDocuments:antenatalDocs.length,antenatalPricesUpdated:antenatalImported},null,2));
+  console.log(JSON.stringify({clinicalDocuments:clinicalDocs.length,sourceNotes,importedNotes,updatedNotes,skippedNotesWithoutUid,archivedDocumentsWithoutUid,unmatchedPatients,unmatchedDoctors,missingPatientUid,antenatalDocuments:antenatalDocs.length,antenatalPricesUpdated:antenatalImported},null,2));
 } catch (error) {
   await client.query('ROLLBACK').catch(()=>undefined);
   throw error;

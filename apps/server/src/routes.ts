@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import argon2 from 'argon2';
 import rateLimit from 'express-rate-limit';
 import path from 'node:path';
@@ -249,26 +250,105 @@ const utilityMovementSchema=z.object({utilityId:z.string().uuid(),movementType:z
 
 const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..');
 let mongoMigrationActive=false;
-type MigrationStepResult={name:string;status:'completed'|'failed';exitCode:number|null;output:string;error:string};
-function runImportScript(name:string):Promise<MigrationStepResult>{
+type MigrationStepResult={name:string;status:'completed'|'partial'|'failed';exitCode:number|null;output:string;error:string;warning?:string;attempts:number};
+function migrationIntegrityWarnings(name:string,output:string,errorOutput:string):string[]{
+ let summary:Record<string,unknown>;
+ try{summary=JSON.parse(output) as Record<string,unknown>}catch{
+  const exported=Number(errorOutput.match(/exported\s+(\d+)\s+records/i)?.[1]);
+  if(name==='patients'&&Number.isFinite(exported)){const imported=Number(output.match(/Imported\s+(\d+)\s+ofm\.patients/i)?.[1]);return imported===exported?[]:[`MongoDB exported ${exported} patient documents but the importer reports ${Number.isFinite(imported)?imported:0}.`]}
+  if(name==='staff'&&Number.isFinite(exported)){const match=output.match(/Imported\s+(\d+)\s+new\s+and\s+refreshed\s+(\d+)/i);const processed=match?Number(match[1])+Number(match[2]):NaN;return processed===exported?[]:[`MongoDB exported ${exported} staff documents but the importer reports ${Number.isFinite(processed)?processed:0}.`]}
+  return[]
+ }
+ const num=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)?value:0;
+ const warnings:string[]=[];
+ const field=(key:string)=>num(summary[key]);
+ if(name==='inventory'){
+  const imported=summary.imported as Record<string,unknown>|undefined;const mapped=num(imported?.drug)+num(imported?.consumable)+num(imported?.utility)+num(imported?.alreadyImported);const skipped=num(imported?.skipped);
+  if(mapped+skipped!==field('sourceRecords')||field('rawSourceDocumentsArchived')!==field('sourceRecords'))warnings.push(`Inventory reconciliation: ${field('rawSourceDocumentsArchived')} of ${field('sourceRecords')} raw source documents were archived; ${skipped} source records are not normalized into inventory.`);
+ }
+ if(name==='catalogs'){
+  const skippedDiagnosis=field('skippedDiagnosis'),skippedClinical=field('skippedClinical');
+  if(field('diagnosisDocumentsArchived')!==field('diagnosisSource')||field('serviceDocumentsArchived')!==field('serviceSource'))warnings.push(`Catalog reconciliation: diagnosis archives ${field('diagnosisDocumentsArchived')}/${field('diagnosisSource')}; service archives ${field('serviceDocumentsArchived')}/${field('serviceSource')}.`);
+ }
+ if(name==='clinical-notes'){
+  const source=field('sourceNotes'),saved=field('importedNotes')+field('updatedNotes'),skipped=field('skippedNotesWithoutUid');
+  if(source!==saved+skipped||skipped>0)warnings.push(`Clinical note reconciliation: ${saved} of ${source} source notes were stored; ${skipped} were skipped because their source document has no patient ID.`);
+  if(field('missingPatientUid')||field('unmatchedPatients')||field('unmatchedDoctors'))warnings.push(`${field('missingPatientUid')} source documents had no patient ID; ${field('unmatchedPatients')} note rows have no matching patient; ${field('unmatchedDoctors')} note rows have no matching staff account.`);
+ }
+ if(name==='patient-vitals'&&field('sourceEntries')!==field('imported')+field('updated')+field('skippedRowsMissingUid'))warnings.push(`Vital record reconciliation: ${field('imported')+field('updated')} of ${field('sourceEntries')} source rows were stored; ${field('skippedRowsMissingUid')} were skipped for missing patient IDs.`);
+ if(name==='patient-vitals'&&(field('missingUid')||field('unmatchedPatients')||field('unmatchedStaff')||field('invalidNumericValues')))warnings.push(`${field('missingUid')} source documents had no patient ID; ${field('unmatchedPatients')} vital rows have no matching patient; ${field('unmatchedStaff')} have no matching staff account; ${field('invalidNumericValues')} numeric values could not be normalized (original JSON is retained).`);
+ if(name==='patient-diagnoses'&&(field('unmatchedPatients')||field('unmatchedStaff')))warnings.push(`${field('unmatchedPatients')} diagnoses have no matching patient and ${field('unmatchedStaff')} have no matching staff account.`);
+ if(name==='patient-diagnoses'&&(field('catalogDocuments')!==field('catalogSourceRecords')||field('patientDiagnosisDocuments')!==field('patientAdded')+field('patientUpdated')))warnings.push('Diagnosis reconciliation: MongoDB source document counts do not match PostgreSQL source records.');
+ if(name==='patient-medications'&&field('sourceEntries')!==field('imported')+field('updated')+field('skippedRowsMissingUid'))warnings.push(`Medication reconciliation: ${field('imported')+field('updated')} of ${field('sourceEntries')} source rows were stored; ${field('skippedRowsMissingUid')} were skipped for missing patient IDs.`);
+ if(name==='patient-medications'&&(field('missingUid')||field('unmatchedPatients')||field('unmatchedStaff')))warnings.push(`${field('missingUid')} source documents had no patient ID; ${field('unmatchedPatients')} medication rows have no matching patient; ${field('unmatchedStaff')} have no matching staff account.`);
+ if(name==='patient-prescriptions'&&(field('missingUid')||field('invalidParentIds')||field('unmatchedPatients')||field('unmatchedDoctors')||field('postgresUnlinkedRecords')))warnings.push(`${field('unmatchedPatients')} prescription records have no matching patient; ${field('unmatchedDoctors')} have no matching doctor; ${field('postgresUnlinkedRecords')} PostgreSQL records remain unlinked.`);
+ if(name==='patient-prescriptions'&&(field('sourceDocuments')!==field('insertedRecords')+field('refreshedRecords')||field('sourceItems')!==field('insertedItems')+field('refreshedItems')||field('sourceDocuments')!==field('postgresRecords')||field('sourceItems')!==field('postgresItems')))warnings.push('Prescription reconciliation: source document or prescription-line totals do not match PostgreSQL totals.');
+ if(name==='patient-urine'&&(field('missingUid')||field('unmatchedPatients')))warnings.push(`${field('missingUid')} source documents had no patient ID; ${field('unmatchedPatients')} urine rows have no matching patient.`);
+ if(name==='patient-urine'&&field('sourceEntries')!==field('imported')+field('updated')+field('skippedRowsMissingUid'))warnings.push(`Urine chart reconciliation: ${field('imported')+field('updated')} of ${field('sourceEntries')} source rows were stored; ${field('skippedRowsMissingUid')} were skipped for missing patient IDs.`);
+ if(name==='patient-requests'&&field('documents')!==field('imported')+field('updated'))warnings.push(`Request reconciliation: ${field('imported')+field('updated')} of ${field('documents')} source requests were stored.`);
+ if(name==='antenatal-records'){
+  const checks:[string,number,number][]=[['profiles',field('sourceProfiles'),field('profilesImported')],['operations',field('sourceOperations'),field('operationsImported')],['antenatal records',field('sourceRecords'),field('antenatalRecordsImported')],['assessments',field('sourceAssessments'),field('assessmentsImported')],['labour rows',field('sourceLabourRows'),field('labourRecordsImported')],['baby vital rows',field('sourceBabyRows'),field('babyVitalsImported')]];
+  const mismatches=checks.filter(([,source,saved])=>source!==saved).map(([label,source,saved])=>`${label}: ${saved}/${source}`).join('; ');
+  if(mismatches||field('unmatchedPatients')||field('unmatchedAssessments')||field('unmatchedLabour')||field('unmatchedBaby'))warnings.push(`Antenatal source/target reconciliation: ${mismatches||'counts matched'}; ${field('unmatchedPatients')} patient profiles, ${field('unmatchedAssessments')} assessments, ${field('unmatchedLabour')} labour documents, and ${field('unmatchedBaby')} baby documents lack patient links.`);
+ }
+ if(name==='patient-lab-scan'&&(field('failedRecords')||field('unmatchedLabPatients')||field('unmatchedScanPatients')||field('unmatchedLabResultRows')||field('unmatchedScanResultRows')||field('missingUidDocuments')||field('sourceContentMismatchRows')||field('individualLabResultsFound')+field('individualScanResultsFound')!==field('allRecordsInserted')+field('allRecordsRefreshed')))warnings.push(`${field('unmatchedLabResultRows')} lab rows and ${field('unmatchedScanResultRows')} scan rows have no patient match; source/target row counts or report content need reconciliation.`);
+ if(name==='patient-requests'&&(field('missingUid')||field('unmatchedPatients')||field('unmatchedStaff')))warnings.push(`${field('missingUid')} source requests had no patient ID; ${field('unmatchedPatients')} requests have no matching patient; ${field('unmatchedStaff')} have no matching staff account.`);
+ if(name==='billing-and-expenses'){
+  const source=summary.source as Record<string,unknown>|undefined,processed=summary.processed as Record<string,unknown>|undefined;
+  for(const key of ['bills','items','auditEvents','expenses'])if(num(source?.[key])!==num(processed?.[key]))warnings.push(`${key}: ${num(processed?.[key])} of ${num(source?.[key])} source records were processed.`);
+ }
+ return warnings;
+}
+function migrationCountMismatch(name:string,output:string):boolean{
+ let summary:Record<string,unknown>;try{summary=JSON.parse(output) as Record<string,unknown>}catch{return false}
+ const n=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)?value:0;const f=(key:string)=>n(summary[key]);
+ if(name==='inventory'){const imported=summary.imported as Record<string,unknown>|undefined;return n(imported?.drug)+n(imported?.consumable)+n(imported?.utility)+n(imported?.skipped)+n(imported?.alreadyImported)!==f('sourceRecords')||f('rawSourceDocumentsArchived')!==f('sourceRecords')}
+ if(name==='catalogs')return f('diagnosisDocumentsArchived')!==f('diagnosisSource')||f('serviceDocumentsArchived')!==f('serviceSource');
+ if(name==='clinical-notes')return f('sourceNotes')!==f('importedNotes')+f('updatedNotes')+f('skippedNotesWithoutUid');
+ if(name==='patient-vitals'||name==='patient-medications'||name==='patient-urine')return f('sourceEntries')!==f('imported')+f('updated')+f('skippedRowsMissingUid');
+ if(name==='patient-diagnoses')return f('catalogDocuments')!==f('catalogSourceRecords')||f('patientDiagnosisDocuments')!==f('patientAdded')+f('patientUpdated');
+ if(name==='patient-prescriptions')return f('sourceDocuments')!==f('insertedRecords')+f('refreshedRecords')||f('sourceItems')!==f('insertedItems')+f('refreshedItems')||f('sourceDocuments')!==f('postgresRecords')||f('sourceItems')!==f('postgresItems');
+ if(name==='antenatal-records')return f('sourceProfiles')!==f('profilesImported')||f('sourceOperations')!==f('operationsImported')||f('sourceRecords')!==f('antenatalRecordsImported')||f('sourceAssessments')!==f('assessmentsImported')||f('sourceLabourRows')!==f('labourRecordsImported')||f('sourceBabyRows')!==f('babyVitalsImported');
+ if(name==='patient-lab-scan')return f('individualLabResultsFound')+f('individualScanResultsFound')!==f('allRecordsInserted')+f('allRecordsRefreshed')||f('sourceContentMismatchRows')>0||f('failedRecords')>0;
+ if(name==='patient-requests')return f('documents')!==f('imported')+f('updated');
+ if(name==='billing-and-expenses'){const source=summary.source as Record<string,unknown>|undefined,processed=summary.processed as Record<string,unknown>|undefined;return ['bills','items','auditEvents','expenses'].some(key=>n(source?.[key])!==n(processed?.[key]))}
+ return false;
+}
+function runImportAttempt(name:string,mongoUri?:string):Promise<MigrationStepResult>{
  const scripts:Record<string,string>={'schema':'scripts/migrate.ts','patients':'scripts/import-mongo-patients.ts','staff':'scripts/import-mongo-staff.ts','inventory':'scripts/import-ofm-utils.ts','catalogs':'scripts/import-ofm-catalogs.ts','clinical-notes':'scripts/import-mongo-clinical-notes.ts','patient-vitals':'scripts/import-mongo-vitals.ts','patient-diagnoses':'scripts/import-mongo-patient-diagnoses.ts','patient-medications':'scripts/import-mongo-patient-medications.ts','patient-prescriptions':'scripts/import-mongo-prescriptions.ts','patient-urine':'scripts/import-mongo-patient-urine.ts','antenatal-records':'scripts/import-mongo-antenatal.ts','patient-lab-scan':'scripts/import-mongo-patient-lab-scan.ts','patient-requests':'scripts/import-mongo-patient-requests.ts','billing-and-expenses':'scripts/import-mongo-billing.ts'};
  const script=scripts[name];if(!script)throw new Error('Unknown MongoDB import step');
  return new Promise((resolve)=>{
-  const child=spawn(process.execPath,['--import','./scripts/tsx-windows-compat.mjs','--import','tsx',script],{cwd:projectRoot,env:process.env,stdio:['ignore','pipe','pipe']});
+  const env={...process.env};
+  const bundledMongoExport=path.join(projectRoot,'runtime',process.platform==='win32'?'mongoexport.exe':'mongoexport');
+  if(existsSync(bundledMongoExport))env.MONGOEXPORT_PATH=bundledMongoExport;
+  if(mongoUri)env.MONGODB_URI=mongoUri;
+  const child=spawn(process.execPath,['--import','./scripts/tsx-windows-compat.mjs','--import','tsx',script],{cwd:projectRoot,env,stdio:['ignore','pipe','pipe']});
   let output='';let error='';
   const append=(current:string,chunk:Buffer)=>`${current}${chunk.toString('utf8')}`.slice(-8000);
   child.stdout.on('data',(chunk:Buffer)=>{output=append(output,chunk)});child.stderr.on('data',(chunk:Buffer)=>{error=append(error,chunk)});
-  child.once('error',(e)=>resolve({name,status:'failed',exitCode:null,output,error:`Could not start import: ${e.message}`}));
-  child.once('exit',(code)=>resolve({name,status:code===0?'completed':'failed',exitCode:code,output,error}));
+  child.once('error',(e)=>resolve({name,status:'failed',exitCode:null,output,error:`Could not start import: ${e.message}`,attempts:1}));
+  child.once('exit',(code)=>{const warnings=code===0?migrationIntegrityWarnings(name,output,error):[];resolve({name,status:code!==0?'failed':warnings.length?'partial':'completed',exitCode:code,output,error,warning:warnings.join(' ')||undefined,attempts:1})});
  });
 }
-async function performMongoMigration(runId:string,actorId:string){
+async function runImportScript(name:string,mongoUri?:string):Promise<MigrationStepResult>{
+ let result:MigrationStepResult|undefined;
+ for(let attempt=1;attempt<=3;attempt++){
+  result=await runImportAttempt(name,mongoUri);result.attempts=attempt;
+  if(result.status==='completed')return result;
+  const shouldRetry=result.status==='failed'||migrationCountMismatch(name,result.output);
+  if(!shouldRetry)return result;
+  if(attempt===3){result.warning=[result.warning,`Source/target reconciliation still failed after ${attempt} attempts; this step is not marked complete.`].filter(Boolean).join(' ');return result}
+  await new Promise(resolve=>setTimeout(resolve,750*attempt));
+ }
+ return result!;
+}
+async function performMongoMigration(runId:string,actorId:string,mongoUri?:string){
  const steps:MigrationStepResult[]=[];
  try{
-   for(const name of ['schema','patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses','patient-medications','patient-prescriptions','patient-urine','antenatal-records','patient-lab-scan','patient-requests','billing-and-expenses'])steps.push(await runImportScript(name));
-  const failed=steps.filter(step=>step.status==='failed').length;
-  const status=failed===0?'completed':failed===steps.length?'failed':'partial';
-  await query('UPDATE data_migration_runs SET status=$2,details=$3::jsonb,finished_at=now(),error=$4 WHERE id=$1',[runId,status,JSON.stringify(steps),failed?`${failed} import step(s) failed`:null]);
+   for(const name of ['schema','patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses','patient-medications','patient-prescriptions','patient-urine','antenatal-records','patient-lab-scan','patient-requests','billing-and-expenses'])steps.push(await runImportScript(name,mongoUri));
+  const failed=steps.filter(step=>step.status==='failed').length;const partial=steps.filter(step=>step.status==='partial').length;
+  const status=failed===0&&partial===0?'completed':failed===steps.length?'failed':'partial';
+  await query('UPDATE data_migration_runs SET status=$2,details=$3::jsonb,finished_at=now(),error=$4 WHERE id=$1',[runId,status,JSON.stringify(steps),failed||partial?`${failed} import step(s) failed; ${partial} step(s) need data reconciliation`:null]);
   await audit(actorId,'migration.mongo_finished','data_migration_run',runId,{status,steps:steps.map(({name,status:stepStatus,exitCode})=>({name,status:stepStatus,exitCode}))});
  }catch(error){
   const message=error instanceof Error?error.message:'MongoDB migration failed';
@@ -464,13 +544,16 @@ router.get('/admin/data-migrations/:id',authenticate,requireAnyPermission(['syst
  const result=await query('SELECT id,migration_key,status,details,error,started_at,finished_at FROM data_migration_runs WHERE id=$1',[id.data]);if(!result.rows[0])return res.status(404).json({error:'Migration run not found'});return res.json(result.rows[0]);
 });
 router.post('/admin/data-migrations/mongo',authenticate,requireAnyPermission(['system:migrations:run']),async(req,res)=>{
+ const body=validate(z.object({mongoUri:z.string().trim().max(2048).optional().default('')}),req.body,res);if(!body)return;
+ const mongoUri=body.mongoUri||undefined;
+ if(mongoUri&&!/^mongodb(?:\+srv)?:\/\//i.test(mongoUri))return res.status(400).json({error:'MongoDB URI must start with mongodb:// or mongodb+srv://'});
  if(mongoMigrationActive)return res.status(409).json({error:'A MongoDB migration is already running'});
  mongoMigrationActive=true;
  try{
   const result=await query(`INSERT INTO data_migration_runs(migration_key,status,started_by) VALUES('mongo_to_postgresql','running',$1) RETURNING id,status,started_at`,[req.actor!.id]);
   const run=result.rows[0] as {id:string;status:string;started_at:string};
   await audit(req.actor!.id,'migration.mongo_started','data_migration_run',run.id,{steps:['schema','patients','staff','inventory','catalogs','clinical-notes','patient-vitals','patient-diagnoses','patient-medications','patient-prescriptions','patient-urine','antenatal-records','patient-lab-scan','patient-requests','billing-and-expenses']});
-  void performMongoMigration(run.id,req.actor!.id);
+  void performMongoMigration(run.id,req.actor!.id,mongoUri);
   return res.status(202).json(run);
  }catch(error){mongoMigrationActive=false;throw error}
 });

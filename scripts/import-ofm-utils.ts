@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -107,6 +108,12 @@ try {
   );
   const actorId = actorResult.rows[0]?.id ?? null;
   const counts = { drug: 0, consumable: 0, utility: 0, skipped: 0, alreadyImported: 0 };
+  for(const record of records){
+    const id=sourceId(record)??`sha256:${createHash('sha256').update(JSON.stringify(record)).digest('hex')}`;
+    await client.query(`INSERT INTO mongo_import_archive(source_database,source_collection,source_mongo_id,archive_reason,source_document)
+      VALUES('ofm','utils',$1,'raw inventory source snapshot',$2::jsonb)
+      ON CONFLICT(source_database,source_collection,source_mongo_id) DO UPDATE SET archive_reason=EXCLUDED.archive_reason,source_document=EXCLUDED.source_document,updated_at=now()`,[id,JSON.stringify(record)]);
+  }
 
   for (const record of records) {
     const id = sourceId(record);
@@ -214,7 +221,7 @@ try {
     counts[kind] += 1;
   }
   await client.query('COMMIT');
-  console.log(JSON.stringify({ sourceRecords: records.length, imported: counts, target: target.rows[0], actorRecorded: Boolean(actorId) }, null, 2));
+  console.log(JSON.stringify({ sourceRecords: records.length, rawSourceDocumentsArchived: records.length, imported: counts, target: target.rows[0], actorRecorded: Boolean(actorId) }, null, 2));
 } catch (error) {
   await client.query('ROLLBACK');
   throw error;

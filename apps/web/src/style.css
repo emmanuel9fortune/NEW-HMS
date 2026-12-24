@@ -100,6 +100,12 @@
 .migration-action-row b{color:#31584f;font-size:11px}
 .migration-action-row small{color:#728985;font-size:9px}
 .migration-action-row .primary{white-space:nowrap}
+.migration-connection-field{display:grid;gap:7px;max-width:760px;padding:14px;border:1px solid #dce8e3;border-radius:10px;background:#f8fbf9}
+.migration-connection-field label{display:flex;align-items:center;gap:8px;color:#31584f;font-size:11px;font-weight:700}
+.migration-connection-field label span{padding:3px 7px;border-radius:999px;background:#e9f1ed;color:#71847b;font-size:8px;font-weight:600;text-transform:uppercase}
+.migration-connection-field input{width:100%;min-height:42px;padding:10px 12px;border:1px solid #d4e1db;border-radius:8px;background:#fff;color:#254542;font:inherit;font-size:11px}
+.migration-connection-field input:focus{outline:3px solid #31836222;border-color:#318362}
+.migration-connection-field small{color:#71847b;font-size:9px;line-height:1.5}
 .migration-history{display:grid;gap:10px;padding-top:5px}
 .migration-history>.settings-panel-heading{margin:0}
 .migration-run-card{padding:13px;border:1px solid #e6eeeb;border-radius:9px;background:#fff}
@@ -109,6 +115,7 @@
 .migration-run-heading small{color:#849592;font:8px ui-monospace,monospace;overflow-wrap:anywhere}
 .migration-status{display:inline-flex;align-items:center;border-radius:99px;padding:5px 8px;background:#eef2f1;color:#6f817d;font-size:8px;font-weight:700;text-transform:uppercase}
 .migration-status.completed{background:#eaf5f0;color:#327b63}.migration-status.running{background:#eaf1fb;color:#5576a7}.migration-status.partial,.migration-status.failed{background:#fff0ee;color:#a94b43}
+.migration-status.partial{background:#fff5e6;color:#956421}.migration-warning{margin:8px 0;padding:9px 11px;border:1px solid #efd7a9;border-radius:7px;background:#fff9ed;color:#76541c;font-size:9px;line-height:1.5}
 .migration-step{border-top:1px solid #edf2f0;padding:9px 0}
 .migration-step summary{display:flex;align-items:center;gap:9px;cursor:pointer;list-style:none}
 .migration-step summary::-webkit-details-marker{display:none}
