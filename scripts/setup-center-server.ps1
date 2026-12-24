@@ -92,13 +92,23 @@ if (-not $existingService) {
     & (Join-Path $pgBin 'pg_isready.exe') '-h' '127.0.0.1' '-p' '5434' *> $null
     if ($LASTEXITCODE -eq 0) { throw 'Port 5434 is already used by another PostgreSQL server. Setup stopped without changing it.' }
     New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
-    Invoke-Native (Join-Path $env:SystemRoot 'System32\icacls.exe') @($dataRoot, '/inheritance:r', '/grant:r', 'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F') 'Could not protect the Carepoint data folder'
+    $setupSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $setupSidPrincipal = "*$setupSid"
+    Invoke-Native (Join-Path $env:SystemRoot 'System32\icacls.exe') @($dataRoot, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', ($setupSidPrincipal + ':(OI)(CI)F')) 'Could not protect the Carepoint data folder'
     $postgresPassword = New-Secret
     $passwordFile = Join-Path $dataRoot 'postgres-init-password.tmp'
     if (Test-Path -LiteralPath $passwordFile) { Remove-Item -LiteralPath $passwordFile -Force }
     Set-Content -LiteralPath $passwordFile -Value $postgresPassword -Encoding ascii
-    Invoke-Native (Join-Path $pgBin 'initdb.exe') @('--pgdata', $dataDirectory, '--username', 'postgres', '--encoding', 'UTF8', '--auth-local', 'scram-sha-256', '--auth-host', 'scram-sha-256', '--pwfile', $passwordFile) 'PostgreSQL initialization failed'
-    Remove-Item -LiteralPath $passwordFile -Force
+    Invoke-Native (Join-Path $env:SystemRoot 'System32\icacls.exe') @($passwordFile, '/inheritance:r', '/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F', ($setupSidPrincipal + ':F')) 'Could not protect the PostgreSQL initialization password file'
+    if (([System.IO.File]::ReadAllText($passwordFile)).Trim() -ne $postgresPassword) {
+      throw 'The setup account could not verify the protected PostgreSQL initialization password file.'
+    }
+    "[$(Get-Date -Format o)] Protected PostgreSQL initialization password file for the elevated setup account (SID $setupSid)." | Add-Content -LiteralPath $setupLog
+    try {
+      Invoke-Native (Join-Path $pgBin 'initdb.exe') @('--pgdata', $dataDirectory, '--username', 'postgres', '--encoding', 'UTF8', '--auth-local', 'scram-sha-256', '--auth-host', 'scram-sha-256', '--pwfile', $passwordFile) 'PostgreSQL initialization failed'
+    } finally {
+      Remove-Item -LiteralPath $passwordFile -Force -ErrorAction SilentlyContinue
+    }
     Add-Content -LiteralPath (Join-Path $dataDirectory 'postgresql.conf') -Value "`nport = 5434`nlisten_addresses = '127.0.0.1'`n"
     & icacls.exe $dataDirectory '/grant' 'NT AUTHORITY\NETWORK SERVICE:(OI)(CI)F' '/T' | Out-Null
     Invoke-Native (Join-Path $pgBin 'pg_ctl.exe') @('register', '-N', $serviceName, '-D', $dataDirectory, '-U', 'NT AUTHORITY\NetworkService', '-S', 'a', '-e', $serviceName) 'Could not register the PostgreSQL Windows service'

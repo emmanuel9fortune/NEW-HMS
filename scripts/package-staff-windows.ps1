@@ -10,7 +10,8 @@ $runtime = Join-Path $buildDirectory 'staff-runtime'
 $source = Join-Path $buildDirectory 'app-source'
 $installerOutput = Join-Path $buildDirectory 'installer'
 New-Item -ItemType Directory -Path $runtime, $source | Out-Null
-Expand-Archive -LiteralPath $runtimeZip.FullName -DestinationPath $runtime
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($runtimeZip.FullName, $runtime)
 Copy-Item -LiteralPath (Join-Path $desktopRoot 'main.cjs') -Destination $source
 Copy-Item -LiteralPath (Join-Path $desktopRoot 'preload.cjs') -Destination $source
 @'
