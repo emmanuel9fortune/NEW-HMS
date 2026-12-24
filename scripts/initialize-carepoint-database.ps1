@@ -34,10 +34,13 @@ try {
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $startScript = Join-Path $installRoot 'scripts\start-center-server.ps1'
   $action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$startScript`" -ServerRoot `"$installRoot`" -EnvFile `"$envPath`" -LogDirectory `"$logDirectory`""
-  $trigger = New-ScheduledTaskTrigger -AtStartup -RandomDelay (New-TimeSpan -Seconds 30)
+  $triggers = @(
+    (New-ScheduledTaskTrigger -AtStartup -RandomDelay (New-TimeSpan -Seconds 30)),
+    (New-ScheduledTaskTrigger -AtLogOn -RandomDelay (New-TimeSpan -Seconds 10))
+  )
   $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-  $task = New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Starts the Carepoint hospital application on the centre PC at Windows startup.'
+  $task = New-ScheduledTask -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Starts the Carepoint hospital application at Windows startup and when a user signs in.'
   Register-ScheduledTask -TaskName 'Carepoint Center Server' -InputObject $task -Force | Out-Null
   Start-ScheduledTask -TaskName 'Carepoint Center Server'
   $serverReady = $false
