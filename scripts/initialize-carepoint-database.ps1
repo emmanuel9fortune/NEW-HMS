@@ -13,6 +13,12 @@ function Log([string]$message) { "[$(Get-Date -Format o)] $message" | Add-Conten
 try {
   if (-not (Test-Path -LiteralPath $envPath)) { throw "Carepoint settings were not found at $envPath." }
   if (-not (Test-Path -LiteralPath $nodePath)) { throw 'The bundled Node runtime is missing.' }
+  $initializerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $initializerPrincipal = "*$initializerSid"
+  $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+  & $icacls $envPath '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:F' ($initializerPrincipal + ':F') 2>&1 | ForEach-Object { Log ([string]$_) }
+  if ($LASTEXITCODE -ne 0) { throw "Could not grant the server startup account access to $envPath." }
+  [System.IO.File]::ReadAllText($envPath) | Out-Null
   $databaseLine = Get-Content -LiteralPath $envPath | Where-Object { $_.StartsWith('DATABASE_URL=') } | Select-Object -First 1
   if (-not $databaseLine) { throw 'DATABASE_URL is missing from Carepoint settings.' }
   $env:DATABASE_URL = $databaseLine.Substring('DATABASE_URL='.Length)
@@ -34,6 +40,27 @@ try {
   $task = New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Starts the Carepoint hospital application on the centre PC at Windows startup.'
   Register-ScheduledTask -TaskName 'Carepoint Center Server' -InputObject $task -Force | Out-Null
   Start-ScheduledTask -TaskName 'Carepoint Center Server'
+  $serverReady = $false
+  for ($attempt = 0; $attempt -lt 30; $attempt++) {
+    $tcpClient = [System.Net.Sockets.TcpClient]::new()
+    try {
+      $pendingConnect = $tcpClient.BeginConnect('127.0.0.1', 3000, $null, $null)
+      if ($pendingConnect.AsyncWaitHandle.WaitOne(1000)) {
+        $tcpClient.EndConnect($pendingConnect)
+        $serverReady = $true
+        break
+      }
+    } catch { }
+    finally { $tcpClient.Dispose() }
+    Start-Sleep -Seconds 1
+  }
+  if (-not $serverReady) {
+    $serverLog = Join-Path $logDirectory 'center-server.log'
+    if (Test-Path -LiteralPath $serverLog) {
+      foreach ($line in (Get-Content -LiteralPath $serverLog -Tail 30)) { Log ("Server startup: " + [string]$line) }
+    }
+    throw "Carepoint database schema was applied, but the server did not open TCP port 3000. Review $serverLog."
+  }
   Log 'Schema migration completed; the Carepoint server startup task was registered and started.'
   Write-Output 'Carepoint database initialization completed. The server is starting now.'
 } catch {

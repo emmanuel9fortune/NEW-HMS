@@ -149,7 +149,8 @@ PORT=3000
 DISCOVERY_PORT=32001
 COOKIE_SECURE=false
 "@ | Set-Content -LiteralPath $envPath -Encoding ascii
-    & icacls.exe $envPath '/inheritance:r' '/grant:r' 'SYSTEM:F' 'Administrators:F' | Out-Null
+    Invoke-Native (Join-Path $env:SystemRoot 'System32\icacls.exe') @($envPath, '/inheritance:r', '/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F', ($setupSidPrincipal + ':F')) 'Could not protect the Carepoint settings file'
+    [System.IO.File]::ReadAllText($envPath) | Out-Null
     @"
 Initial Carepoint Super Admin passkey
 
@@ -157,7 +158,7 @@ $initialPasskey
 
 Keep this passkey private. Use it for the first Super Admin sign-in, then rotate it from App Settings.
 "@ | Set-Content -LiteralPath (Join-Path $dataRoot 'initial-admin-passkey.txt') -Encoding ascii
-    & icacls.exe (Join-Path $dataRoot 'initial-admin-passkey.txt') '/inheritance:r' '/grant:r' 'SYSTEM:F' 'Administrators:F' | Out-Null
+    Invoke-Native (Join-Path $env:SystemRoot 'System32\icacls.exe') @((Join-Path $dataRoot 'initial-admin-passkey.txt'), '/inheritance:r', '/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F', ($setupSidPrincipal + ':F')) 'Could not protect the initial Super Admin passkey file'
   }
 } else {
   if (-not (Test-Path -LiteralPath $envPath)) { throw "Existing '$serviceName' was found but its Carepoint settings are missing. Setup stopped without modifying the database." }
