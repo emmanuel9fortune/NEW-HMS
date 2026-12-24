@@ -36,7 +36,7 @@ try {
   $action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$startScript`" -ServerRoot `"$installRoot`" -EnvFile `"$envPath`" -LogDirectory `"$logDirectory`""
   $triggers = @(
     (New-ScheduledTaskTrigger -AtStartup -RandomDelay (New-TimeSpan -Seconds 30)),
-    (New-ScheduledTaskTrigger -AtLogOn -RandomDelay (New-TimeSpan -Seconds 10))
+    (New-ScheduledTaskTrigger -AtLogOn)
   )
   $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
