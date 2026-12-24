@@ -19,7 +19,7 @@ ShowUnInstDetails show
 
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_TITLE "Carepoint server installed"
-!define MUI_FINISHPAGE_TEXT "A fresh empty database and the Carepoint server files are installed. No schema migrations or patient data are imported during installation. An administrator must run Initialize Carepoint Database from the Carepoint Start menu folder to apply the schema and start the server."
+!define MUI_FINISHPAGE_TEXT "A fresh empty database is installed, the Carepoint database schema is initialized, and the server is started automatically. No MongoDB patient records are imported during installation."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -67,6 +67,13 @@ Section "Install Carepoint Center Server" SEC_SERVER
   ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\scripts\setup-center-server.ps1" -InstallRoot "$INSTDIR" -DataRoot "$CarepointData"' $0
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK "Carepoint setup did not complete (exit code $0). No existing hospital records were imported. Review the exact failing step in: $CarepointData\logs\setup.log"
+    Abort
+  ${EndIf}
+
+  DetailPrint "Applying the Carepoint database schema and starting the server..."
+  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\scripts\initialize-carepoint-database.ps1" -InstallRoot "$INSTDIR" -DataRoot "$CarepointData"' $0
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP|MB_OK "Carepoint files and PostgreSQL were installed, but database initialization or server startup failed (exit code $0). Review $CarepointData\logs\manual-migration.log and center-server.log."
     Abort
   ${EndIf}
 

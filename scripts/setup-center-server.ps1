@@ -181,7 +181,7 @@ foreach ($rule in @(
   }
 }
 
-Write-Output 'Carepoint Center Server and a fresh empty database are installed. Schema migration and server startup are deferred until an administrator runs Initialize Carepoint Database.'
+Write-Output 'Carepoint Center Server files and a fresh empty database are installed. The installer will now apply the local schema and start the server; MongoDB data import remains an administrator action.'
 "[$(Get-Date -Format o)] Carepoint setup completed successfully." | Add-Content -LiteralPath $setupLog
 } catch {
   $message = $_.Exception.Message
