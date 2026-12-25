@@ -176,9 +176,16 @@ foreach ($rule in @(
   @{ Name = 'Carepoint Hospital Server LAN'; Protocol = 'TCP'; Port = 3000 },
   @{ Name = 'Carepoint LAN Discovery'; Protocol = 'UDP'; Port = 32001 }
 )) {
-  if (-not (Get-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue)) {
-    New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Action Allow -Protocol $rule.Protocol -LocalPort $rule.Port -Profile Private -RemoteAddress LocalSubnet | Out-Null
+  $firewallRule = Get-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue
+  if (-not $firewallRule) {
+    New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Action Allow -Protocol $rule.Protocol -LocalPort $rule.Port -Profile Any -RemoteAddress LocalSubnet | Out-Null
+    continue
   }
+
+  # Windows can classify a clinic's LAN as Public. Keep the rule limited to
+  # LocalSubnet, but make it active regardless of the network profile.
+  $firewallRule | Set-NetFirewallRule -Enabled True -Profile Any -Direction Inbound -Action Allow | Out-Null
+  $firewallRule | Set-NetFirewallAddressFilter -RemoteAddress LocalSubnet | Out-Null
 }
 
 Write-Output 'Carepoint Center Server files and a fresh empty database are installed. The installer will now apply the local schema and start the server; MongoDB data import remains an administrator action.'
