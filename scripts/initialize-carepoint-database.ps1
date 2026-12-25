@@ -39,7 +39,9 @@ try {
     (New-ScheduledTaskTrigger -AtLogOn)
   )
   $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+  # The center PC may be a laptop. Keep the server running through battery
+  # changes, and let Task Scheduler recover even if PowerShell itself is killed.
+  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
   $task = New-ScheduledTask -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Starts the Carepoint hospital application at Windows startup and when a user signs in.'
   Register-ScheduledTask -TaskName 'Carepoint Center Server' -InputObject $task -Force | Out-Null
   Start-ScheduledTask -TaskName 'Carepoint Center Server'
