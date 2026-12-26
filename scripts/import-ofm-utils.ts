@@ -98,7 +98,7 @@ function note(record: OfmRecord, id: string, kind: string) {
 
 const client = await pool.connect();
 try {
-  await assertMigrationTarget(client);
+  const target = await assertMigrationTarget(client);
   await client.query('BEGIN');
   const actorResult = await client.query<{ id: string }>(
     `SELECT s.id FROM staff s JOIN staff_roles sr ON sr.staff_id=s.id JOIN roles r ON r.id=sr.role_id
@@ -219,7 +219,7 @@ try {
     counts[kind] += 1;
   }
   await client.query('COMMIT');
-  console.log(JSON.stringify({ sourceRecords: records.length, rawSourceDocumentsArchived: records.length, imported: counts, target: target.rows[0], actorRecorded: Boolean(actorId) }, null, 2));
+  console.log(JSON.stringify({ sourceRecords: records.length, rawSourceDocumentsArchived: records.length, imported: counts, target, actorRecorded: Boolean(actorId) }, null, 2));
 } catch (error) {
   await client.query('ROLLBACK');
   throw error;

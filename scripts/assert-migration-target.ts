@@ -3,7 +3,7 @@ type Queryable = {
 };
 
 /** Confirm an importer is connected to the database and port from DATABASE_URL. */
-export async function assertMigrationTarget(client: Queryable): Promise<void> {
+export async function assertMigrationTarget(client: Queryable): Promise<{ name: string; port: string }> {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error('DATABASE_URL is required');
 
@@ -25,4 +25,5 @@ export async function assertMigrationTarget(client: Queryable): Promise<void> {
   if (target?.name !== expectedDatabase || target?.port !== expectedPort) {
     throw new Error(`Refusing to import into PostgreSQL target ${target?.name}:${target?.port}; DATABASE_URL expects ${expectedDatabase}:${expectedPort}`);
   }
+  return target;
 }
