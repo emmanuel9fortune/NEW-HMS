@@ -28,7 +28,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assert-migration-target.ts') -D
   'import-mongo-patient-diagnoses.ts', 'import-mongo-patient-lab-scan.ts',
   'import-mongo-patient-medications.ts', 'import-mongo-patient-requests.ts',
   'import-mongo-patient-urine.ts', 'import-mongo-patients.ts', 'import-mongo-prescriptions.ts',
-  'import-mongo-staff.ts', 'import-mongo-vitals.ts', 'import-ofm-catalogs.ts', 'import-ofm-utils.ts'
+  'import-mongo-staff.ts', 'import-mongo-vitals.ts', 'import-ofm-catalogs.ts', 'import-ofm-utils.ts', 'staff-linkage.ts'
 ) | ForEach-Object { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $_) -Destination (Join-Path $payload 'scripts') }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-center-server.ps1') -Destination (Join-Path $payload 'scripts')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'start-center-server.ps1') -Destination (Join-Path $payload 'scripts')

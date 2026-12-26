@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { assertMigrationTarget } from './assert-migration-target.ts';
+import { buildStaffResolver } from './staff-linkage.ts';
 
 type MongoValue = string | number | null | { $oid?: string; $date?: string | number | { $numberLong?: string }; $numberLong?: string };
 type ClinicalNote = Record<string, unknown> & { _id?: MongoValue; date?: MongoValue; note?: unknown; staffID?: MongoValue };
@@ -63,7 +64,7 @@ try {
   const sourceNotes=clinicalDocs.reduce((total,doc)=>total+(Array.isArray(doc.clinicalnote)?doc.clinicalnote.length:0),0);
   await assertMigrationTarget(client);
   const staffRows = await client.query<{id: string; mongo_id: string; full_name: string}>('SELECT id,mongo_id,full_name FROM staff WHERE mongo_id IS NOT NULL');
-  const staffByMongo = new Map(staffRows.rows.map(row => [row.mongo_id.toLowerCase(), row]));
+  const resolveStaff = buildStaffResolver(staffRows.rows);
   await client.query('BEGIN');
   let importedNotes = 0, updatedNotes = 0, unmatchedPatients = 0, unmatchedDoctors = 0, missingPatientUid = 0, skippedNotesWithoutUid=0,archivedDocumentsWithoutUid=0;
   for (const doc of clinicalDocs) {
@@ -83,7 +84,7 @@ try {
     for (let index = 0; index < notes.length; index++) {
       const note = notes[index]!;
       const doctorMongoId = text(note.staffID).toLowerCase();
-      const doctor = staffByMongo.get(doctorMongoId);
+      const doctor = resolveStaff(doctorMongoId);
       const sourceEntryId = entryId(parentId || patientMongoId, note, index);
       const sourceDocId = parentId || null;
       const noteText = typeof note.note === 'string' ? note.note : note.note == null ? '' : JSON.stringify(note.note);

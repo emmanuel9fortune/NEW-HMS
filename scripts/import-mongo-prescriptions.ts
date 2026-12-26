@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { assertMigrationTarget } from './assert-migration-target.ts';
+import { buildStaffResolver } from './staff-linkage.ts';
 
 type Doc = Record<string, unknown>;
 type MongoPrescriptionItem = Doc & { _id?: unknown };
@@ -81,11 +82,7 @@ try {
     if (row.source_uid?.trim()) patients.set(row.source_uid.trim().toLowerCase(), row);
   }
   const staffResult = await client.query<{ id: string; mongo_id: string | null; full_name: string }>('SELECT id,mongo_id,full_name FROM staff');
-  const staff = new Map<string, typeof staffResult.rows[number]>();
-  for (const row of staffResult.rows) {
-    if (row.mongo_id) staff.set(row.mongo_id.trim().toLowerCase(), row);
-    if (row.full_name.trim()) staff.set(row.full_name.trim().toLowerCase(), row);
-  }
+  const resolveStaff = buildStaffResolver(staffResult.rows);
 
   await client.query('BEGIN');
   let insertedRecords = 0;
@@ -103,7 +100,7 @@ try {
     const uid = text(document.uid).toLowerCase();
     const patient = patients.get(uid);
     const doctorReference = text(document.doctorID);
-    const doctor = staff.get(doctorReference.toLowerCase());
+    const doctor = resolveStaff(doctorReference);
     if (!uid) missingUid++;
     if (uid && !patient) unmatchedPatients++;
     if (doctorReference && !doctor) unmatchedDoctors++;
