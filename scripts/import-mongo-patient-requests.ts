@@ -5,6 +5,7 @@ import { mkdtemp,readFile,rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { assertMigrationTarget } from './assert-migration-target.ts';
 
 type MongoValue=string|number|null|{$oid?:string;$date?:string|number};
 type RequestDoc=Record<string,unknown>&{_id?:MongoValue;uid?:unknown;staffID?:unknown;requests?:unknown;timeStamp?:unknown;type?:unknown;status?:unknown;oid?:unknown};
@@ -18,7 +19,7 @@ function objectId(value:unknown):string{const raw=text(value).toLowerCase();retu
 function sourceKey(documentId:string,uid:string,oid:string,index:number):string{return objectId(documentId)||createHash('sha256').update(`${uid}:${oid}:${index}`).digest('hex').slice(0,24)}
 const client=await pool.connect();try{
  await exportRequests();const docs=JSON.parse(await readFile(path.join(tempDir,'requests.json'),'utf8')) as RequestDoc[];
- const target=await client.query<{name:string;port:string}>("SELECT current_database() AS name,current_setting('port') AS port");if(target.rows[0]?.name!=='hospital_local_2026'||target.rows[0]?.port!=='5433')throw new Error('Refusing to import requests into an unexpected PostgreSQL target');
+ await assertMigrationTarget(client);
  const patientResult=await client.query<{id:string;mongo_id:string}>('SELECT id,mongo_id FROM patients WHERE mongo_id IS NOT NULL');const patients=new Map(patientResult.rows.map(row=>[row.mongo_id.trim().toLowerCase(),row]));
  const staffResult=await client.query<{id:string;mongo_id:string|null;full_name:string}>('SELECT id,mongo_id,full_name FROM staff');const staff=new Map<string,typeof staffResult.rows[number]>();for(const row of staffResult.rows){if(row.mongo_id)staff.set(row.mongo_id.trim().toLowerCase(),row);if(row.full_name.trim())staff.set(row.full_name.trim().toLowerCase(),row)}
  await client.query('BEGIN');let imported=0,updated=0,unmatchedPatients=0,unmatchedStaff=0,missingUid=0;

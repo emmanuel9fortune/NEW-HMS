@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { assertMigrationTarget } from './assert-migration-target.ts';
 
 type MongoDoc = Record<string, unknown> & { _id?: string | { $oid?: string } };
 const mongoUri = process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017';
@@ -41,10 +42,7 @@ function money(value: unknown): number | null {
 
 const client = await pool.connect();
 try {
-  const target = await client.query<{ name: string; port: string }>('SELECT current_database() AS name,current_setting(\'port\') AS port');
-  if (target.rows[0]?.name !== 'hospital_local_2026' || target.rows[0]?.port !== '5433') {
-    throw new Error(`Refusing to import into unexpected PostgreSQL target (${target.rows[0]?.name}:${target.rows[0]?.port})`);
-  }
+  await assertMigrationTarget(client);
 
   const [diagnoses, services, cards, subscriptions] = await Promise.all([
     documents('diagnoses'), documents('services'), documents('cards'), documents('subscribes'),

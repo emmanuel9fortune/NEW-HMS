@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { assertMigrationTarget } from './assert-migration-target.ts';
 
 type Doc = Record<string, unknown>;
 type MongoPrescriptionItem = Doc & { _id?: unknown };
@@ -71,10 +72,7 @@ const client = await pool.connect();
 try {
   const output = await exportPrescriptions();
   const documents = JSON.parse(await readFile(output, 'utf8')) as MongoPrescription[];
-  const target = await client.query<{ name: string; port: string }>("SELECT current_database() AS name,current_setting('port') AS port");
-  if (target.rows[0]?.name !== 'hospital_local_2026' || target.rows[0]?.port !== '5433') {
-    throw new Error('Refusing to import prescriptions into an unexpected PostgreSQL target');
-  }
+  await assertMigrationTarget(client);
 
   const patientResult = await client.query<{ id: string; mongo_id: string | null; source_uid: string | null }>("SELECT id,mongo_id,mongo_data->>'uid' AS source_uid FROM patients");
   const patients = new Map<string, typeof patientResult.rows[number]>();

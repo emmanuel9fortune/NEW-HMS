@@ -22,6 +22,7 @@ Copy-Item -Path (Join-Path $projectRoot 'migrations\*') -Destination (Join-Path 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tsx-windows-compat.mjs') -Destination (Join-Path $payload 'scripts')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'migrate.ts') -Destination (Join-Path $payload 'scripts')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'migrate.mjs') -Destination (Join-Path $payload 'scripts')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assert-migration-target.ts') -Destination (Join-Path $payload 'scripts')
 @(
   'import-mongo-antenatal.ts', 'import-mongo-billing.ts', 'import-mongo-clinical-notes.ts',
   'import-mongo-patient-diagnoses.ts', 'import-mongo-patient-lab-scan.ts',

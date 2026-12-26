@@ -5,6 +5,7 @@ import { mkdtemp,readFile,rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { assertMigrationTarget } from './assert-migration-target.ts';
 
 type MongoValue=string|number|null|{$oid?:string};
 type UrineEntry=Record<string,unknown>&{_id?:MongoValue;date?:unknown;input?:unknown;output?:unknown;sign?:unknown;remark?:unknown};
@@ -19,7 +20,7 @@ function objectId(value:unknown):string{const raw=text(value).toLowerCase();retu
 function entryId(parentId:string,uid:string,entry:UrineEntry,index:number):string{return objectId(entry._id)||createHash('sha256').update(`${parentId||uid}:${index}`).digest('hex').slice(0,24)}
 const client=await pool.connect();try{
  await exportUrine();const docs=JSON.parse(await readFile(path.join(tempDir,'urines.json'),'utf8')) as UrineDoc[];const sourceEntries=docs.reduce((total,doc)=>total+(Array.isArray(doc.urine)?doc.urine.length:0),0);let skippedRowsMissingUid=0;
- const target=await client.query<{name:string;port:string}>("SELECT current_database() AS name,current_setting('port') AS port");if(target.rows[0]?.name!=='hospital_local_2026'||target.rows[0]?.port!=='5433')throw new Error('Refusing to import urine records into an unexpected PostgreSQL target');
+ await assertMigrationTarget(client);
  const patientResult=await client.query<{id:string;mongo_id:string}>('SELECT id,mongo_id FROM patients WHERE mongo_id IS NOT NULL');const patients=new Map(patientResult.rows.map(row=>[row.mongo_id.trim().toLowerCase(),row]));
  await client.query('BEGIN');let imported=0,updated=0,unmatchedPatients=0,missingUid=0,archivedDocumentsWithoutUid=0;
  for(const doc of docs){const uid=text(doc.uid).toLowerCase();const parentId=objectId(doc._id);if(!uid){missingUid++;skippedRowsMissingUid+=Array.isArray(doc.urine)?doc.urine.length:0;const sourceId=parentId||`sha256:${createHash('sha256').update(JSON.stringify(doc)).digest('hex')}`;await client.query(`INSERT INTO mongo_import_archive(source_database,source_collection,source_mongo_id,archive_reason,source_document) VALUES('ofm','urines',$1,'urine source has no patient UID',$2::jsonb) ON CONFLICT(source_database,source_collection,source_mongo_id) DO UPDATE SET archive_reason=EXCLUDED.archive_reason,source_document=EXCLUDED.source_document,updated_at=now()`,[sourceId,JSON.stringify(doc)]);archivedDocumentsWithoutUid++;continue}const patient=patients.get(uid);const rows=Array.isArray(doc.urine)?doc.urine:[];

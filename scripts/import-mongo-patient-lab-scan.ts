@@ -5,6 +5,7 @@ import { mkdtemp,readFile,rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { assertMigrationTarget } from './assert-migration-target.ts';
 
 type MongoValue=string|number|null|{$oid?:string;$date?:string|number};
 type LabEntry=Record<string,unknown>&{_id?:MongoValue;oid?:MongoValue;content?:unknown;timeStamp?:unknown};
@@ -24,7 +25,7 @@ function nullableOriginalText(value:unknown):string|null{return value===null||va
 const client=await pool.connect();try{
  const [labsPath,scansPath]=await Promise.all([exportCollection('labs'),exportCollection('scans')]);
  const labs=JSON.parse(await readFile(labsPath,'utf8')) as LabDoc[];const scans=JSON.parse(await readFile(scansPath,'utf8')) as ScanDoc[];
- const target=await client.query<{name:string;port:string}>("SELECT current_database() AS name,current_setting('port') AS port");if(target.rows[0]?.name!=='hospital_local_2026'||target.rows[0]?.port!=='5433')throw new Error('Refusing to import lab and scan records into an unexpected PostgreSQL target');
+ await assertMigrationTarget(client);
  const patientResult=await client.query<{id:string;mongo_id:string}>('SELECT id,mongo_id FROM patients WHERE mongo_id IS NOT NULL');const patients=new Map(patientResult.rows.map(row=>[row.mongo_id.trim().toLowerCase(),row]));
  await client.query('BEGIN');let imported=0,updated=0,unmatchedLabResultRows=0,unmatchedScanResultRows=0,missingUid=0,archivedDocumentsWithoutUid=0;const unmatchedLabPatientIds=new Set<string>();const unmatchedScanPatientIds=new Set<string>();let labResultsFound=0,labResultsImported=0,labResultsAlreadyPresent=0,labResultsWithEmptyContent=0,scanResultsFound=0;
  async function save(params:unknown[],sourceResultId:string|null){const conflict=sourceResultId?`ON CONFLICT(source_database,source_collection,source_result_mongo_id) WHERE source_result_mongo_id IS NOT NULL`:'ON CONFLICT(source_entry_mongo_id)';const result=await client.query(`INSERT INTO patient_lab_scan_records(patient_id,patient_mongo_id,source_document_mongo_id,source_entry_mongo_id,source_result_mongo_id,source_database,source_collection,record_type,outer_date,time_stamp,oid,content,request,results,doctor_id,scan_id,test_name,photo1,photo2,photo3,photo4,photo5,photo6,source_data)

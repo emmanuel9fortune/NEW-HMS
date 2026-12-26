@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { assertMigrationTarget } from './assert-migration-target.ts';
 
 type OfmRecord = {
   _id?: { $oid?: string } | string;
@@ -97,10 +98,7 @@ function note(record: OfmRecord, id: string, kind: string) {
 
 const client = await pool.connect();
 try {
-  const target = await client.query<{ name: string; port: string }>(`SELECT current_database() AS name, current_setting('port') AS port`);
-  if (target.rows[0]?.name !== 'hospital_local_2026' || target.rows[0]?.port !== '5433') {
-    throw new Error(`Refusing to import into unexpected PostgreSQL target (${target.rows[0]?.name}:${target.rows[0]?.port})`);
-  }
+  await assertMigrationTarget(client);
   await client.query('BEGIN');
   const actorResult = await client.query<{ id: string }>(
     `SELECT s.id FROM staff s JOIN staff_roles sr ON sr.staff_id=s.id JOIN roles r ON r.id=sr.role_id

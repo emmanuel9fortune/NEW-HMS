@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { assertMigrationTarget } from './assert-migration-target.ts';
 
 type MongoValue = string | number | null | { $oid?: string; $date?: string | number | { $numberLong?: string }; $numberLong?: string };
 type ClinicalNote = Record<string, unknown> & { _id?: MongoValue; date?: MongoValue; note?: unknown; staffID?: MongoValue };
@@ -60,8 +61,7 @@ try {
   const clinicalDocs = JSON.parse(await readFile(path.join(tempDir, 'clinicalnotes.json'), 'utf8')) as ClinicalDoc[];
   const antenatalDocs = JSON.parse(await readFile(path.join(tempDir, 'antenatsubs.json'), 'utf8')) as AntenatalDoc[];
   const sourceNotes=clinicalDocs.reduce((total,doc)=>total+(Array.isArray(doc.clinicalnote)?doc.clinicalnote.length:0),0);
-  const target = await client.query<{name: string; port: string}>("SELECT current_database() AS name,current_setting('port') AS port");
-  if (target.rows[0]?.name !== 'hospital_local_2026' || target.rows[0]?.port !== '5433') throw new Error('Refusing to import clinical notes into an unexpected PostgreSQL target');
+  await assertMigrationTarget(client);
   const staffRows = await client.query<{id: string; mongo_id: string; full_name: string}>('SELECT id,mongo_id,full_name FROM staff WHERE mongo_id IS NOT NULL');
   const staffByMongo = new Map(staffRows.rows.map(row => [row.mongo_id.toLowerCase(), row]));
   await client.query('BEGIN');

@@ -5,6 +5,7 @@ import { mkdtemp,readFile,rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { assertMigrationTarget } from './assert-migration-target.ts';
 
 type MongoValue=string|number|null|{$oid?:string};
 type MedicationEntry=Record<string,unknown>&{_id?:MongoValue;timeStamp?:unknown;medication?:unknown;dosage?:unknown;route?:unknown;oxygen?:unknown;staffID?:unknown;remark?:unknown};
@@ -20,7 +21,7 @@ function entryId(parentId:string,uid:string,entry:MedicationEntry,index:number):
 const client=await pool.connect();try{
  await exportMedications();const docs=JSON.parse(await readFile(path.join(tempDir,'medications.json'),'utf8')) as MedicationDoc[];
  const sourceEntries=docs.reduce((total,doc)=>total+(Array.isArray(doc.medications)?doc.medications.length:0),0);let skippedRowsMissingUid=0;
- const target=await client.query<{name:string;port:string}>("SELECT current_database() AS name,current_setting('port') AS port");if(target.rows[0]?.name!=='hospital_local_2026'||target.rows[0]?.port!=='5433')throw new Error('Refusing to import medications into an unexpected PostgreSQL target');
+ await assertMigrationTarget(client);
  const patientResult=await client.query<{id:string;mongo_id:string}>('SELECT id,mongo_id FROM patients WHERE mongo_id IS NOT NULL');const patients=new Map(patientResult.rows.map(row=>[row.mongo_id.trim().toLowerCase(),row]));
  const staffResult=await client.query<{id:string;mongo_id:string|null;full_name:string}>('SELECT id,mongo_id,full_name FROM staff');const staff=new Map<string,typeof staffResult.rows[number]>();for(const row of staffResult.rows){if(row.mongo_id)staff.set(row.mongo_id.trim().toLowerCase(),row);if(row.full_name.trim())staff.set(row.full_name.trim().toLowerCase(),row)}
  await client.query('BEGIN');let imported=0,updated=0,unmatchedPatients=0,unmatchedStaff=0,missingUid=0,archivedDocumentsWithoutUid=0;
