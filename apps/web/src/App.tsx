@@ -125,7 +125,15 @@ export default function App() {
 
   useEffect(()=>{const onPopState=()=>{setTab(tabFromPath(window.location.pathname));setRouteRevision(value=>value+1)};window.addEventListener('popstate',onPopState);return()=>window.removeEventListener('popstate',onPopState)},[]);
 
-  useEffect(() => { let mounted=true;api<AppSettings>('/app-settings').then(value=>{if(mounted)setAppSettings(value)}).catch(()=>undefined);return()=>{mounted=false}},[]);
+  useEffect(() => {
+    let mounted = true;
+    void Promise.allSettled([api<AppSettings>('/app-settings'), api<{ user: User }>('/auth/me')]).then(([settingsResult, userResult]) => {
+      if (!mounted) return;
+      if (settingsResult.status === 'fulfilled') setAppSettings(settingsResult.value);
+      if (userResult.status === 'fulfilled') setUser(userResult.value.user);
+    }).finally(() => { if (mounted) setBooting(false); });
+    return () => { mounted = false; };
+  }, []);
   useEffect(()=>{if(!user){setNotificationCounts({});return}let active=true;const refresh=()=>api<Record<string,number>>('/notifications/sidebar-counts').then(value=>{if(active)setNotificationCounts(value)}).catch(()=>undefined);void refresh();const timer=setInterval(()=>void refresh(),30000);let stream:EventSource|undefined;try{stream=new EventSource('/api/notifications/stream');stream.addEventListener('notification',()=>{void refresh();window.dispatchEvent(new Event('carepoint-notification-update'))})}catch{/* Periodic refresh still updates the sidebar counts. */}return()=>{active=false;clearInterval(timer);stream?.close()}},[user?.id]);
   useEffect(() => {const root=document.documentElement;root.style.setProperty('--app-primary',appSettings.primaryColor);root.style.setProperty('--app-primary-hover',`color-mix(in srgb, ${appSettings.primaryColor} 82%, #000)`);root.style.setProperty('--app-primary-soft',`color-mix(in srgb, ${appSettings.primaryColor} 10%, #fff)`);root.style.setProperty('--app-primary-tint',`color-mix(in srgb, ${appSettings.primaryColor} 5%, #fff)`);root.style.setProperty('--app-primary-ink',contrastingInk(appSettings.primaryColor));root.style.setProperty('--app-sidebar',appSettings.sidebarColor);root.style.setProperty('--app-sidebar-ink',contrastingInk(appSettings.sidebarColor));for(const [key,value] of Object.entries(appSettings.themeColors??defaultThemeColors))root.style.setProperty(`--theme-${key.replace(/[A-Z]/g,letter=>`-${letter.toLowerCase()}`)}`,value);document.title=appSettings.appName;},[appSettings]);
 
@@ -163,7 +171,6 @@ export default function App() {
     if (results[6].status === 'fulfilled') setConsumableAlerts(results[6].value);
   }, [user]);
 
-  useEffect(() => { refreshUser().catch(() => setUser(null)).finally(() => setBooting(false)); }, [refreshUser]);
   useEffect(() => { loadAdmin().catch((e) => setError(e.message)); }, [loadAdmin]);
 
   async function onLogin(event: FormEvent<HTMLFormElement>) {
@@ -252,7 +259,7 @@ export default function App() {
 }
 
 function tabLabel(tab: Tab) { return ({ overview: 'Overview',diagnosis_analytics:'Diagnosis analytics', staff: 'Staff · Accounts', patients:'Patient cards', lab_requests:'Lab and Test Requests', checkout:'Checkout',transactions:'Transactions & expenses',my_expenses:'My expenses',medication_workflow:'Medication workflow',consumable_workflow:'Consumable workflow', services:'Services', drugs: 'Drug inventory', drug_audit: 'Drug inventory · Audit', consumables: 'Consumables', consumable_audit: 'Consumables · Audit', roles: 'Staff · Roles & access', audit: 'Staff · Audit log', finance:'Utilities inventory',settings:'App settings' })[tab]; }
-function Brand({appSettings}:{appSettings:AppSettings}) { return <div className="brand"><div className="brand-mark">{appSettings.logoDataUrl?<img src={appSettings.logoDataUrl} alt=""/>:'✚'}</div><div><strong>{appSettings.appName}</strong><small>HOSPITAL SYSTEM</small></div></div>; }
+function Brand({appSettings}:{appSettings:AppSettings}) { return <div className="brand"><div className="brand-mark">{appSettings.logoDataUrl?<img src={appSettings.logoDataUrl} alt={`${appSettings.appName} logo`}/>:<span aria-hidden="true">✚</span>}</div><div><strong>{appSettings.appName||'Carepoint'}</strong><small>HOSPITAL SYSTEM</small></div></div>; }
 
 function Login({ onSubmit, error, busy,appSettings }: { onSubmit: (e: FormEvent<HTMLFormElement>) => void; error: string; busy: boolean;appSettings:AppSettings }) {
   const [showPasskey, setShowPasskey] = useState(false);
