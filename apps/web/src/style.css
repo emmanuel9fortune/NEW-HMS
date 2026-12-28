@@ -555,6 +555,20 @@ button:focus-visible,a:focus-visible{outline:3px solid color-mix(in srgb,var(--a
  .page-content{padding:24px 22px 42px}
  .app-settings-tabs,.antenatal-chart-tabs{top:74px}
 }
+/* Keep dashboard and workspace layouts readable on Chromebook/tablet viewports
+   and at higher browser zoom levels before switching to the mobile navigation. */
+@media(min-width:761px) and (max-width:1100px){
+ .sidebar{width:220px;padding:20px 11px 14px}
+ .sidebar .nav-item{padding:10px;font-size:11px}
+ .topbar{padding:0 22px}
+ .page-content{padding:24px 22px 42px}
+ .stat-grid,.overview-stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .content-grid,.overview-lower-grid{grid-template-columns:minmax(0,1fr)}
+ .overview-hero{align-items:flex-start;flex-direction:column;gap:16px;padding:24px}
+ .overview-live{width:100%;min-width:0}
+ .overview-shortcut-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .department-workspace-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @media(max-width:760px){
  .sidebar{position:fixed;z-index:50;width:100%;height:66px;min-height:66px;padding:9px 13px;overflow:visible;box-shadow:0 5px 18px #17383d18}
  .sidebar-header{width:100%}.sidebar .brand{padding:0}.sidebar .brand-mark{width:36px;height:36px}
