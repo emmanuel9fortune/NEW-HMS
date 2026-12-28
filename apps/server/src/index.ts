@@ -11,7 +11,10 @@ import { startServerDiscovery } from './discovery.js';
 
 const app = express();
 app.disable('x-powered-by');
-app.use(helmet());
+// Carepoint is served over plain HTTP on a private LAN. The Helmet default
+// upgrade-insecure-requests directive makes some mobile browsers request the
+// same-origin JS/CSS bundles over HTTPS, where this server has no TLS listener.
+app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } }));
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser(config.jwtSecret));
 
