@@ -1,6 +1,8 @@
 Unicode true
 !include "MUI2.nsh"
-SetCompressor /SOLID lzma
+; Keep compression per-file so NSIS does not need to map the full 300+ MB
+; payload into one solid stream on lower-memory build and install PCs.
+SetCompressor lzma
 
 !ifndef PAYLOAD
   !error "PAYLOAD is required"
