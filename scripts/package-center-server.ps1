@@ -8,7 +8,7 @@ $payload = Join-Path $buildDirectory 'payload'
 $postgresRoot = 'C:\Program Files\PostgreSQL\19'
 $nodePath = (Get-Command node.exe -ErrorAction Stop).Source
 $nsiPath = Join-Path $PSScriptRoot 'center-server-installer.nsi'
-$installerPath = Join-Path $buildDirectory 'Carepoint Center Server Setup.exe'
+$installerPath = Join-Path $buildDirectory 'Carepoint Server Setup.exe'
 
 if (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'apps\server\dist\index.js'))) { throw 'Run npm run build before packaging the server.' }
 if (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'apps\web\dist\index.html'))) { throw 'Run npm run build before packaging the server.' }

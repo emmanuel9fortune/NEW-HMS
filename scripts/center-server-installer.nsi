@@ -9,7 +9,7 @@ SetCompressor /SOLID lzma
   !error "OUTPUT is required"
 !endif
 
-Name "Carepoint Center Server"
+Name "Carepoint Server"
 OutFile "${OUTPUT}"
 InstallDir "$PROGRAMFILES64\Carepoint Center Server"
 InstallDirRegKey HKLM "Software\Carepoint\CenterServer" "InstallDir"
@@ -39,7 +39,7 @@ Function un.onInit
   StrCpy $CarepointData "$CarepointData\Carepoint"
 FunctionEnd
 
-Section "Install Carepoint Center Server" SEC_SERVER
+Section "Install Carepoint Server" SEC_SERVER
   SetOutPath "$PLUGINSDIR"
   File "${PAYLOAD}\scripts\stop-center-server-before-upgrade.ps1"
   CreateDirectory "$CarepointData\logs"
