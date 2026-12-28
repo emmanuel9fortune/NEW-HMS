@@ -427,6 +427,12 @@ button:focus-visible,a:focus-visible{outline:3px solid color-mix(in srgb,var(--a
 .staff-directory-scroll .role-tag{display:inline-flex;margin:2px;padding:5px 8px;border-radius:20px;background:#eff6f1;color:#4d7663}
 .staff-directory-scroll .table-action{display:inline-flex;align-items:center;min-height:29px;margin:2px;padding:6px 9px;border:1px solid #e0ebe4;border-radius:7px;background:#fff;color:#39735f;font-size:9px;white-space:nowrap}
 .staff-directory-scroll .table-action:hover{border-color:#c7dfd0;background:#eff7f2}
+.staff-directory-scroll .staff-status-action{font-weight:800}
+.staff-directory-scroll .staff-status-action.activate{border-color:#b9ddc7;background:#edf8f0;color:#287346}
+.staff-directory-scroll .staff-status-action.activate:hover{border-color:#83c69a;background:#dff3e5}
+.staff-directory-scroll .staff-status-action.deactivate{border-color:#efd1cb;background:#fff5f2;color:#a84c3d}
+.staff-directory-scroll .staff-status-action.deactivate:hover{border-color:#e2aaa0;background:#ffebe6}
+.staff-directory-scroll .staff-status-action:disabled{opacity:.55;cursor:wait}
 .staff-directory-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap;justify-content:flex-end}
 .staff-pdf-button{display:inline-flex;align-items:center;gap:8px;min-height:38px;border-color:#cddfd4;color:#356a55;background:#fff}
 .staff-pdf-button>span{display:grid;place-items:center;width:22px;height:22px;border-radius:6px;background:#edf6f0;color:#3c785e;font-size:15px;font-weight:800}
